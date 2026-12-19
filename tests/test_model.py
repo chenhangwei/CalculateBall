@@ -6,7 +6,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import aerostat_wind as aw  # noqa: E402
-from aerostat_model import (CableSpec, DesignInputs, Requirements, analyze, hull_aero_areas)  # noqa: E402
+from aerostat_model import (CableSpec, DesignInputs, MooringSpec, Requirements, RopeStage, analyze,  # noqa: E402
+                            anchor_line_tensions, hull_aero_areas, staged_rope_loads)
 from aerostat_physics import KELVIN, calculate_buoyant_lift, gas_cell_lift, kg_to_kn  # noqa: E402
 from Airship import Airship  # noqa: E402
 from Sphere import Sphere  # noqa: E402
@@ -107,10 +108,11 @@ class LiftDefinitionTests(unittest.TestCase):
         inp = sphere_inputs(altitude=800.0, field_temp_c=20.0, temp_diff_c=10.0, purity=98.0, fill_fraction=0.9)
         gas = analyze(inp)["gas"]
         mix = 0.98 * self.MU + 0.02
-        t_fill = 20.0 - 5.0
-        expected = 0.9 * inp.volume * self.air_density(800.0, t_fill) * (1.0 - mix)
+        expected = 0.9 * inp.volume * self.air_density(800.0, 20.0) * (1.0 - mix)
         self.assertFalse(gas["vented"])
         self.assertAlmostEqual(gas["lift_start_kg"], expected, delta=1e-9 * expected)
+        steps = dict((k, d) for k, _, d in gas["lift_steps"])
+        self.assertAlmostEqual(steps["fill_temp"], 0.0, places=9)
         hotter = analyze(sphere_inputs(altitude=800.0, field_temp_c=20.0, temp_diff_c=10.0, purity=98.0,
                                        fill_fraction=0.9, target_height=300.0))["gas"]
         self.assertAlmostEqual(hotter["lift_start_kg"], gas["lift_start_kg"], delta=1e-9 * expected)
@@ -145,7 +147,8 @@ class GasTests(unittest.TestCase):
         r = analyze(inp)
         z = inp.altitude + inp.target_height
         t = 20.0 - 0.00649 * inp.target_height
-        expected = calculate_buoyant_lift(inp.volume, z, "氦气", t, 0.0, 99.0)
+        expected = calculate_buoyant_lift(inp.volume, z, "氦气", t, 0.0, 99.0,
+                                          field_altitude_m=inp.altitude, field_temp_c=inp.field_temp_c)
         self.assertAlmostEqual(r["gas"]["lift_governing_kg"], expected, delta=1e-6 * expected)
 
     def test_gas_cell_matches_buoyant_lift_when_not_vented(self):
@@ -275,12 +278,13 @@ class GasTests(unittest.TestCase):
         self.assertTrue(gas["vented"])
 
     def test_warm_fill_needs_bigger_ballonet_for_cold_night(self):
-        cold = analyze(sphere_inputs(aux_ratio=0.2, temp_diff_c=30.0))["gas"]
+        default_fill = analyze(sphere_inputs(aux_ratio=0.2, temp_diff_c=30.0))["gas"]
         warm = analyze(sphere_inputs(aux_ratio=0.2, temp_diff_c=30.0, fill_temp_c=35.0))["gas"]
         x_min = (20.0 - 15.0 + KELVIN) / (35.0 + KELVIN)
         self.assertAlmostEqual(warm["fill_fraction"], max(1.0 / warm["expansion_ratio"], 0.8 / x_min), places=12)
         self.assertAlmostEqual(warm["aux_ratio_capacity"], 0.2, places=12)
-        self.assertAlmostEqual(warm["expansion_ratio"] / x_min, cold["expansion_ratio"], places=12)
+        self.assertAlmostEqual(warm["expansion_ratio"] * (35.0 + KELVIN),
+                               default_fill["expansion_ratio"] * (20.0 + KELVIN), places=9)
         explicit = analyze(sphere_inputs(aux_ratio=0.2, temp_diff_c=30.0, fill_temp_c=35.0, fill_fraction=0.8))["gas"]
         self.assertAlmostEqual(explicit["aux_air_cold"], (1.0 - 0.8 * x_min) * sphere_inputs().volume, places=9)
         self.assertAlmostEqual(explicit["aux_ratio_capacity"], 0.2, places=12)
@@ -402,9 +406,9 @@ class CaseTests(unittest.TestCase):
         self.assertTrue(any("膜材安全系数" in f for f in r["work"]["failures"]))
 
     def test_pull_point_load_and_safety(self):
-        inp = sphere_inputs(pull_points=16, bridle_half_angle_deg=30.0, load_nonuniformity=1.5, pull_point_rating_kn=5.0)
+        inp = sphere_inputs(pull_points=16, bridle_v_angle_deg=30.0, load_nonuniformity=1.5, pull_point_rating_kn=5.0)
         r = analyze(inp)["work"]
-        expected = r["peak"]["tension"] * 1.5 / (16 * math.cos(math.radians(30.0)))
+        expected = r["peak"]["tension"] * 1.5 / (16 * math.cos(math.radians(15.0)))
         self.assertAlmostEqual(r["pull"]["load"], expected, places=12)
         self.assertAlmostEqual(r["pull"]["sf"], 5.0 / expected, places=12)
 
@@ -462,6 +466,127 @@ class CaseTests(unittest.TestCase):
         inp = sphere_inputs(work_wind=aw.WindProfile(aw.MODE_TARGET, B, 100.0, speed=8.0))
         mw = analyze(inp)["max_wind"]
         self.assertLess(mw["speed_10"], mw["speed_target"])
+
+
+TETHER = [RopeStage("TetherRope3", "系留支绳3", 8, 10.0), RopeStage("TetherRope2", "系留支绳2", 16, 10.0),
+          RopeStage("TetherRope1", "系留支绳1", 32, 10.0)]
+
+
+class RopeStageTests(unittest.TestCase):
+    def test_each_split_divides_by_count_ratio_and_cos_and_k_applied_once(self):
+        stages = TETHER + [RopeStage("PullPoint", "系留拉点", 64, 5.0, True)]
+        rows, failures = staged_rope_loads(1.0, stages, 30.0, 1.5, 0.8, 5.0, 4.0)
+        c = math.cos(math.radians(30.0))
+        expected = [1.0 / 8 / c, 1.0 / 16 / c ** 2, 1.0 / 32 / c ** 3, 1.0 / 64 / c ** 4]
+        for row, value in zip(rows, expected):
+            self.assertAlmostEqual(row["load"], 1.5 * value, places=12)
+        self.assertAlmostEqual(rows[0]["sf"], 10.0 * 0.8 / rows[0]["load"], places=12)   # 绳：破断力 × 折减
+        self.assertAlmostEqual(rows[-1]["sf"], 5.0 / rows[-1]["load"], places=12)        # 拉点：额定拉力不折减
+        self.assertEqual(failures, [])
+
+    def test_zero_count_stage_is_skipped_and_weak_rope_fails(self):
+        stages = [RopeStage("TetherRope3", "系留支绳3", 0, 10.0), RopeStage("TetherRope2", "系留支绳2", 16, 0.05)]
+        rows, failures = staged_rope_loads(10.0, stages, 30.0, 1.5, 0.8, 5.0, 4.0)
+        self.assertEqual([r["key"] for r in rows], ["TetherRope2"])
+        self.assertTrue(any("系留支绳2安全系数" in f for f in failures))
+
+    def test_work_case_reports_tether_stages_before_pull_points(self):
+        r = analyze(sphere_inputs(pull_points=64, pull_point_rating_kn=5.0, tether_stages=TETHER))["work"]
+        self.assertEqual([row["key"] for row in r["ropes"]], ["TetherRope3", "TetherRope2", "TetherRope1", "PullPoint"])
+        c = math.cos(math.radians(15.0))   # 默认 V 形两边夹角 30°，分叉半角 15°
+        self.assertAlmostEqual(r["pull"]["load"], r["peak"]["tension"] * 1.25 / 64 / c ** 4, places=12)
+
+    def test_v_angle_is_full_angle_between_legs(self):
+        self.assertEqual(sphere_inputs().bridle_v_angle_deg, 30.0)
+        self.assertEqual(sphere_inputs().bridle_half_angle_deg, 15.0)
+        narrow = analyze(sphere_inputs(pull_points=64, pull_point_rating_kn=5.0, tether_stages=TETHER))["work"]
+        wide = analyze(sphere_inputs(pull_points=64, pull_point_rating_kn=5.0, tether_stages=TETHER,
+                                     bridle_v_angle_deg=60.0))["work"]
+        ratio = (math.cos(math.radians(15.0)) / math.cos(math.radians(30.0))) ** 4
+        self.assertAlmostEqual(wide["pull"]["load"] / narrow["pull"]["load"], ratio, places=9)
+
+    def test_v_branch_rope_has_two_legs_per_rope(self):
+        # 球体锚泊典型拓扑：16 根主绳（16肢）→ 16 根连续 V 形支绳2（32肢）→ 32 根连续 V 形支绳1（64肢）→ 64 个拉点（1对1不再生分叉）
+        stages = [
+            RopeStage("MoorMainRope", "锚泊主绳", 16, 137.0, legs_per_rope=1),
+            RopeStage("MoorRope2", "锚泊支绳2", 16, 58.8, legs_per_rope=2),
+            RopeStage("MoorRope1", "锚泊支绳1", 32, 31.9, legs_per_rope=2),
+            RopeStage("MoorPullPoint", "锚泊拉点", 64, 30.0, is_pull=True, legs_per_rope=1),
+        ]
+        rows, failures = staged_rope_loads(25.0, stages, 15.0, 1.25, 0.8, 2.5, 2.5, parent_count=16)
+        c = math.cos(math.radians(15.0))
+        by_key = {r["key"]: r for r in rows}
+        self.assertAlmostEqual(by_key["MoorMainRope"]["load"], 25.0, places=12)
+        self.assertAlmostEqual(by_key["MoorRope2"]["load"], 25.0 / (2 * c) * 1.25, places=12)
+        self.assertAlmostEqual(by_key["MoorRope1"]["load"], 25.0 / (4 * c ** 2) * 1.25, places=12)
+        self.assertAlmostEqual(by_key["MoorPullPoint"]["load"], by_key["MoorRope1"]["load"], places=12)
+        self.assertEqual(failures, [])
+
+    def test_tether_v_branch_pull_point_matches_rope1_load(self):
+        # 系留绳组：1 根主缆 → 8 支绳3(16肢) → 16 支绳2(32肢) → 32 支绳1(64肢) → 64 拉点(64)
+        stages = [
+            RopeStage("TetherRope3", "系留支绳3", 8, 50.0, legs_per_rope=2),
+            RopeStage("TetherRope2", "系留支绳2", 16, 50.0, legs_per_rope=2),
+            RopeStage("TetherRope1", "系留支绳1", 32, 50.0, legs_per_rope=2),
+            RopeStage("PullPoint", "系留拉点", 64, 50.0, is_pull=True, legs_per_rope=1),
+        ]
+        rows, failures = staged_rope_loads(10.0, stages, 15.0, 1.25, 0.8, 4.0, 4.0, parent_count=1)
+        c = math.cos(math.radians(15.0))
+        by_key = {r["key"]: r for r in rows}
+        self.assertAlmostEqual(by_key["TetherRope3"]["load"], 10.0 / (16 * c) * 1.25, places=12)
+        self.assertAlmostEqual(by_key["TetherRope2"]["load"], 10.0 / (32 * c ** 2) * 1.25, places=12)
+        self.assertAlmostEqual(by_key["TetherRope1"]["load"], 10.0 / (64 * c ** 3) * 1.25, places=12)
+        self.assertAlmostEqual(by_key["PullPoint"]["load"], by_key["TetherRope1"]["load"], places=12)
+        self.assertEqual(failures, [])
+
+
+class MooringTests(unittest.TestCase):
+    def test_pure_lift_loads_all_lines_equally(self):
+        tensions, contact = anchor_line_tensions(0.0, 8.0, 8, 45.0)
+        self.assertFalse(contact)
+        for t in tensions:
+            self.assertAlmostEqual(t, 8.0 / (8 * math.sin(math.radians(45.0))), places=9)
+
+    def test_windward_lines_carry_load_and_leeward_lines_go_slack(self):
+        tensions, contact = anchor_line_tensions(12.0, 8.0, 8, 45.0, 0.0)
+        self.assertTrue(contact)
+        # 风沿 +x 吹：地锚在上风侧（方位 180°）的绳张紧受力，下风侧（方位 0°）的绳松弛
+        self.assertEqual(tensions[0], 0.0)
+        self.assertGreater(tensions[4], 0.0)
+        moderate, contact = anchor_line_tensions(3.0, 8.0, 8, 45.0, 0.0)
+        self.assertFalse(contact)
+        self.assertGreater(min(moderate), 0.0)
+        self.assertEqual(max(moderate), moderate[4])
+        total = sum(t * math.sin(math.radians(45.0)) for t in moderate)
+        self.assertAlmostEqual(total, 8.0, places=6)
+
+    def _moor_inputs(self, mode, speed=25.0):
+        stages = [RopeStage("MoorMainRope", "锚泊主绳", 8, 50.0), RopeStage("MoorRope1", "锚泊支绳1", 32, 50.0),
+                  RopeStage("MoorPullPoint", "锚泊拉点", 64, 50.0, True)]
+        spec = MooringSpec(wind=aw.WindProfile(aw.MODE_REF10, B, 100.0, speed=speed), mode=mode, height=10.0, stages=stages)
+        return sphere_inputs(mooring=spec)
+
+    def test_sphere_mooring_uses_worst_direction_and_grows_with_wind(self):
+        calm = analyze(self._moor_inputs("sphere", 5.0))["mooring"]
+        storm = analyze(self._moor_inputs("sphere", 25.0))["mooring"]
+        self.assertGreater(storm["drag"], calm["drag"])
+        self.assertGreater(storm["main_tension"], calm["main_tension"])
+        self.assertLess(storm["taut"], 8)
+        self.assertEqual([row["key"] for row in storm["stages"]], ["MoorMainRope", "MoorRope1", "MoorPullPoint"])
+        self.assertAlmostEqual(storm["stages"][0]["load"], storm["main_tension"], places=12)
+        self.assertIsNotNone(storm["pull"]["sf"])
+
+    def test_nose_mooring_uses_resultant_of_drag_and_lift(self):
+        m = analyze(self._moor_inputs("nose"))["mooring"]
+        self.assertAlmostEqual(m["resultant"], math.hypot(m["drag"], max(m["net_lift"], 0.0) + m["aero_lift"]), places=12)
+
+    def test_mooring_failures_do_not_affect_work_case(self):
+        stages = [RopeStage("MoorMainRope", "锚泊主绳", 8, 0.01)]
+        spec = MooringSpec(wind=aw.WindProfile(aw.MODE_REF10, B, 100.0, speed=25.0), mode="sphere", stages=stages)
+        r = analyze(sphere_inputs(mooring=spec))
+        self.assertFalse(r["mooring"]["ok"])
+        self.assertTrue(any("锚泊主绳安全系数" in f for f in r["mooring"]["failures"]))
+        self.assertEqual(r["work"]["failures"], analyze(sphere_inputs())["work"]["failures"])
 
 
 class AirshipAeroTests(unittest.TestCase):
@@ -547,6 +672,110 @@ class VolumeStatesTests(unittest.TestCase):
         low = analyze(sphere_inputs(fill_fraction=0.7, aux_ratio=0.35, target_height=50.0))["gas"]["lift_start_kg"]
         high = analyze(sphere_inputs(fill_fraction=0.7, aux_ratio=0.35, target_height=800.0))["gas"]["lift_start_kg"]
         self.assertAlmostEqual(low, high, places=6)
+
+
+class FieldTemperatureModelTests(unittest.TestCase):
+    def test_field_temperature_monotonically_reduces_lift_and_tracks_temp_effect(self):
+        cold = analyze(sphere_inputs(field_temp_c=-10.0, fill_fraction=0.85, aux_ratio=0.25))["gas"]
+        mild = analyze(sphere_inputs(field_temp_c=15.0, fill_fraction=0.85, aux_ratio=0.25))["gas"]
+        hot = analyze(sphere_inputs(field_temp_c=38.0, fill_fraction=0.85, aux_ratio=0.25))["gas"]
+        self.assertGreater(cold["unit_lift_kg_m3"], mild["unit_lift_kg_m3"])
+        self.assertGreater(mild["unit_lift_kg_m3"], hot["unit_lift_kg_m3"])
+        self.assertGreater(cold["lift_start_kg"], mild["lift_start_kg"])
+        self.assertGreater(mild["lift_start_kg"], hot["lift_start_kg"])
+        self.assertGreater(cold["temp_effect_kg"], 0.0)
+        self.assertLess(hot["temp_effect_kg"], 0.0)
+        self.assertAlmostEqual(hot["lift_start_kg"], 0.85 * hot["field_total_lift_kg"], places=6)
+
+    def test_hot_air_balloon_produces_positive_lift_that_drops_in_hot_weather(self):
+        cold = analyze(sphere_inputs(gas_type="热空气", superheat_k=85.0, field_temp_c=0.0, fixed_mass=30.0))["gas"]
+        hot = analyze(sphere_inputs(gas_type="热空气", superheat_k=85.0, field_temp_c=35.0, fixed_mass=30.0))["gas"]
+        self.assertGreater(cold["lift_governing_kg"], hot["lift_governing_kg"])
+        self.assertGreater(hot["lift_governing_kg"], 50.0)
+
+
+class SmartSizingTests(unittest.TestCase):
+    def _sphere_case(self, load_kg, altitude=100.0, height=100.0, field_temp_c=20.0, wind_v10=10.0):
+        from aerostat_physics import recommend_auxiliary_ratio, recommend_divide_number
+        work = aw.WindProfile(aw.MODE_REF10, B, height, speed=wind_v10)
+
+        def build(d):
+            sp = Sphere(d, 1.0, recommend_divide_number(d), 40.0)
+            vol, surf = sp.Calculate_volume(), sp.Calculate_surface_area()
+            film_mass = 0.2 * (surf + sp.Calculate_sewArea())
+            leak_r = surf * 0.002 * 15.0 / vol
+            aux_r = min(math.ceil(recommend_auxiliary_ratio(altitude, height, field_temp_c, 15.0, 0.0, None, leak_r)
+                                  * 100.0 - 1e-9) / 100.0, 0.8)
+            inp = DesignInputs(
+                shape="sphere", volume=vol, surface_area=surf, max_radius=d / 2.0,
+                aux_geometry=sp.auxiliary_geometry, aux_unit_weight=0.2, fixed_mass=film_mass + load_kg,
+                drag_area=0.49 * sp.Calculate_windwardArea(), altitude=altitude, target_height=height,
+                field_temp_c=field_temp_c, temp_diff_c=15.0, aux_ratio=aux_r, leakage_rate=0.002, stay_days=15.0,
+                work_wind=work, terrain=B, cable=CableSpec(), requirements=Requirements(),
+            )
+            return inp, load_kg
+
+        return build
+
+    def _airship_case(self, load_kg, altitude=100.0, height=100.0, field_temp_c=20.0, wind_v10=10.0):
+        from aerostat_physics import recommend_auxiliary_ratio, recommend_divide_number
+        import aerostat_tail as at
+        work = aw.WindProfile(aw.MODE_REF10, B, height, speed=wind_v10)
+
+        def build(length):
+            dl = 0.25
+            d = length * dl
+            sh = Airship(length, dl, 0.3, recommend_divide_number(d), 40.0)
+            vol, surf = sh.calculate_volume(), sh.calculate_surface_area()
+            windw = (d / 2.0) ** 2 * math.pi
+            film_mass = 0.2 * (surf + sh.calculate_sewArea())
+            tail = at.design_tail(vol, length, d, surf, surf * 0.31, 4.0, 1.0, 0.15, work.speed(height), 1.18,
+                                  field_temp_c, 0.06 * windw, 5.0, None)
+            leak_r = surf * 0.002 * 15.0 / vol
+            aux_r = min(math.ceil(recommend_auxiliary_ratio(altitude, height, field_temp_c, 15.0, 0.0, None, leak_r)
+                                  * 100.0 - 1e-9) / 100.0, 0.8)
+            inp = DesignInputs(
+                shape="airship", volume=vol, surface_area=surf, max_radius=sh.b,
+                aux_geometry=lambda r, s=sh: s.auxiliary_geometry(r, 120), aux_unit_weight=0.2,
+                fixed_mass=film_mass + load_kg,
+                drag_area=0.06 * windw + tail["profile_area"] + tail["drag_extra_area"],
+                lift_area=tail["lift_area"], altitude=altitude, target_height=height,
+                field_temp_c=field_temp_c, temp_diff_c=15.0, aux_ratio=aux_r, leakage_rate=0.002, stay_days=15.0,
+                work_wind=work, terrain=B, cable=CableSpec(), requirements=Requirements(),
+            )
+            return inp, load_kg
+
+        return build
+
+    def test_sphere_size_grows_with_customer_load_and_is_flyable(self):
+        from aerostat_model import recommend_aerostat_size
+        sizes = []
+        for load in (10.0, 50.0, 200.0, 600.0):
+            build = self._sphere_case(load)
+            d = recommend_aerostat_size(build, low=1.5, high=35.0)
+            sizes.append(d)
+            inp, _ = build(d)
+            res = analyze(inp)
+            self.assertTrue(res["work"]["mean"]["flyable"])
+            self.assertTrue(res["work"]["peak"]["flyable"])
+            self.assertGreaterEqual(res["work"]["mean"]["angle_deg"], 15.0 - 1e-6)
+        self.assertEqual(sizes, sorted(sizes))
+        self.assertEqual(len(set(sizes)), len(sizes))
+
+    def test_airship_size_grows_with_customer_load_and_harsher_environment(self):
+        from aerostat_model import recommend_aerostat_size
+        l_50 = recommend_aerostat_size(self._airship_case(50.0), low=3.0, high=60.0)
+        l_200 = recommend_aerostat_size(self._airship_case(200.0), low=3.0, high=60.0)
+        l_high_alt = recommend_aerostat_size(self._airship_case(200.0, altitude=3000.0), low=3.0, high=60.0)
+        l_hot = recommend_aerostat_size(self._airship_case(200.0, field_temp_c=42.0), low=3.0, high=60.0)
+        self.assertGreater(l_200, l_50)
+        self.assertGreater(l_high_alt, l_200)
+        self.assertGreater(l_hot, l_200)
+        inp, _ = self._airship_case(200.0)(l_200)
+        res = analyze(inp)
+        self.assertTrue(res["work"]["mean"]["flyable"])
+        self.assertTrue(res["work"]["peak"]["flyable"])
+        self.assertGreater(res["static_net_kg"], 0.026 * 100.0)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,11 @@
 - 尾翼升力线斜率：低展弦比机翼 Helmbold 公式 CLα = 2π·AR /(2 + √(4 + AR²))；尾翼根部贴艇身，按镜像面取有效展弦比 2·AR，
   再乘翼身干扰系数（充气尾翼变形取 0.9）。十字/X 形布置时对攻角有效的面积为总平面面积的一半（Σcos² = n/2）。
 - 尾翼型阻：2·Cf(Re_c)·(1 + 2t/c + 60(t/c)⁴)（Hoerner，参考平面面积）并计 10% 翼身干扰。
-- 艇身法向力：Allen–Perkins 横流法 N = η·Cdc·A_plan·sin²α（封闭艇身的势流升力为零，升力来自分离横流与尾翼）。
+- 艇身法向力（Jones & DeLaurier 1983，Munk 细长体 + Allen–Perkins 横流）：
+  N = (k₂ − k₁)·sin2α·cos(α/2)·S(x₀) + η·Cdc·A_plan·sin²α。
+  第一项是势流项：理想势流中封闭艇身前后两段法向力抵消（合力为零），但实际气流在艇尾分离，
+  分离点 x₀ 之前的前体升力保留下来；S(x₀) 为分离点截面积，取 HULL_SEPARATION_SECTION × 最大截面积。
+  该项随 α 线性增长，小攻角下远大于随 sin²α 增长的横流项，忽略它会低估缆绳拉力（不保守）。
 - 机体轴力分解：升力 = N·cosα − A₀·sinα，阻力增量 = A₀·(cosα − 1) + N·sinα（A₀ 为零攻角轴向阻力，面积量纲）。
 - Munk 失稳力矩：M = 2(k₂ − k₁)·q·V·sinα·cosα（k₁、k₂ 为长椭球附加质量系数，Lamb）。
 
@@ -18,6 +22,7 @@ from aerostat_drag import flat_plate_cf, reynolds
 
 CROSSFLOW_ETA = 0.68        # Allen–Perkins 横流修正，长径比 4～6 取 0.6～0.7
 CROSSFLOW_CD = 1.2          # 圆柱横流阻力系数（亚临界～临界，取偏大）
+HULL_SEPARATION_SECTION = 0.75  # 艇尾分离点截面积 ÷ 最大截面积（等效椭球分离点约在 3/4 艇长处）
 FIN_INTERFERENCE = 0.9      # 翼身干扰与充气翼变形折减
 FIN_STALL_RAD = math.radians(15.0)
 FIN_FRICTION_INTERFERENCE = 0.10
@@ -67,7 +72,11 @@ def design_tail(volume, length, diameter, hull_surface, tail_wetted_area, fin_co
     alpha = math.radians(max(aoa_deg, 0.0))
     fin_normal = cl_fin * effective_area * min(alpha, FIN_STALL_RAD)
     hull_plan = math.pi / 4.0 * length * diameter
-    hull_normal = CROSSFLOW_ETA * CROSSFLOW_CD * hull_plan * math.sin(alpha) ** 2
+    k1, k2 = munk_factors(length / diameter if diameter > 0 else 4.0)
+    section = HULL_SEPARATION_SECTION * math.pi / 4.0 * diameter * diameter
+    hull_potential = (k2 - k1) * math.sin(2.0 * alpha) * math.cos(alpha / 2.0) * section
+    hull_crossflow = CROSSFLOW_ETA * CROSSFLOW_CD * hull_plan * math.sin(alpha) ** 2
+    hull_normal = hull_potential + hull_crossflow
     normal = fin_normal + hull_normal
     axial = hull_axial_area + profile_area
     lift_area = normal * math.cos(alpha) - axial * math.sin(alpha)
@@ -80,7 +89,6 @@ def design_tail(volume, length, diameter, hull_surface, tail_wetted_area, fin_co
     else:
         cl_alpha_eq = cl_fin * effective_area / ref if ref > 0 else 0.0
 
-    k1, k2 = munk_factors(length / diameter if diameter > 0 else 4.0)
     lever = max(0.5 * length - 0.75 * chord, 0.1 * length)
     fin_moment = cl_fin * effective_area * lever
     munk_moment = 2.0 * (k2 - k1) * volume
@@ -89,6 +97,7 @@ def design_tail(volume, length, diameter, hull_surface, tail_wetted_area, fin_co
         "cd_tail_auto": cd_auto, "cd_tail": cd_tail, "profile_area": profile_area,
         "cl_fin": cl_fin, "effective_area": effective_area,
         "fin_normal_area": fin_normal, "hull_normal_area": hull_normal, "normal_area": normal,
+        "hull_potential_area": hull_potential, "hull_crossflow_area": hull_crossflow,
         "lift_area": lift_area, "drag_extra_area": drag_extra,
         "area_ratio": planform / ref if ref > 0 else 0.0, "cl_alpha_eq": cl_alpha_eq,
         "volume_geo": volume_geo,

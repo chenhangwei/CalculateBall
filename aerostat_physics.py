@@ -52,27 +52,59 @@ def actual_temperature(abs_altitude_m, field_altitude_m, field_temp_c):
     return field_temp_c - LAPSE_RATE * (abs_altitude_m - field_altitude_m)
 
 
+def calculate_actual_air_pressure(abs_altitude_m, field_altitude_m=None, field_temp_c=None):
+    """实测温度修正下的大气压力（kPa）：场地海拔处取标准大气压，高空按实测温度气柱静力平衡推算。"""
+    z = max(0.0, _to_float(abs_altitude_m))
+    if field_altitude_m is None or field_temp_c is None:
+        return calculate_air_pressure(z)
+    h0 = max(0.0, _to_float(field_altitude_m))
+    p0 = calculate_air_pressure(h0)
+    dh = z - h0
+    if abs(dh) < 1e-9:
+        return p0
+    t0_k = _to_float(field_temp_c) + KELVIN
+    if t0_k <= 50.0:
+        return calculate_air_pressure(z)
+    if z <= 11000.0 and h0 <= 11000.0:
+        tz_k = max(t0_k - LAPSE_RATE * dh, 50.0)
+        return p0 * (tz_k / t0_k) ** 5.256
+    if h0 < 11000.0 < z:
+        t11_k = max(t0_k - LAPSE_RATE * (11000.0 - h0), 50.0)
+        p11 = p0 * (t11_k / t0_k) ** 5.256
+        return p11 * math.exp(-G * (z - 11000.0) / (286.9 * t11_k))
+    return p0 * math.exp(-G * dh / (286.9 * max(t0_k, 50.0)))
+
+
 def calculate_corrected_air_density(abs_altitude_m, field_altitude_m, field_temp_c):
-    """标准气压 + 实际温度下的空气密度（kg/m³）。"""
+    """实测温度气柱下的空气密度（kg/m³）。"""
     t_k = actual_temperature(abs_altitude_m, field_altitude_m, field_temp_c) + KELVIN
     if t_k <= 0:
         return calculate_air_density(abs_altitude_m)
-    return calculate_air_pressure(abs_altitude_m) / (0.2869 * t_k)
+    return calculate_actual_air_pressure(abs_altitude_m, field_altitude_m, field_temp_c) / (0.2869 * t_k)
+
+
+def is_hot_air(gas_type):
+    """是否为热空气浮升方式。"""
+    gas_text = str(gas_type) if gas_type is not None else ""
+    return "热空气" in gas_text or "热气" in gas_text
 
 
 # ---------------------------------------------------------------- 浮力
-def calculate_buoyant_lift(volume, altitude_m, gas_type, env_temp_c=None, superheat_k=0.0, purity_percent=99.0):
+def calculate_buoyant_lift(volume, altitude_m, gas_type, env_temp_c=None, superheat_k=0.0, purity_percent=99.0,
+                           field_altitude_m=None, field_temp_c=None):
     """毛浮力的质量当量（kg）：lift = V·(ρ_air − ρ_gas_mix)。
 
     superheat_k：气体温度高出环境温度的数值（日照过热），杂质按同温空气计。
+    给出 field_altitude_m 与 field_temp_c 时，高空气压按实测温度气柱静力平衡推算。
     """
     h = _to_float(altitude_m)
     if volume <= 0:
         return 0.0
 
+    p_kpa = calculate_actual_air_pressure(h, field_altitude_m, field_temp_c)
     if env_temp_c is not None and env_temp_c + KELVIN > 0:
         t_env_k = env_temp_c + KELVIN
-        rho_air = calculate_air_pressure(h) / (0.2869 * t_env_k)
+        rho_air = p_kpa / (0.2869 * t_env_k)
     else:
         t_env_k = calculate_temperature(h) + KELVIN
         rho_air = calculate_air_density(h)
@@ -106,15 +138,16 @@ def gas_molar_ratio(gas_type):
 
 
 def gas_cell_lift(max_volume, gas_volume_fill, purity_fraction, field_altitude_m, fill_temp_c,
-                  height_abs_m, air_temp_c, superheat_k, gas_type):
+                  height_abs_m, air_temp_c, superheat_k, gas_type, field_temp_c=None):
     """质量守恒的气囊升力（主气囊）。
 
     gas_volume_fill：充装状态（场地气压、充装温度）下的混合气体积（含杂质空气）；purity_fraction：纯度（体积分数）。
     目标高度白天最高气温 air_temp_c、气体过热 superheat_k：气体膨胀超过容积 max_volume 即排出，
-    保留质量决定升力；升力按气体与环境同温计算，不计过热增益（偏保守）。
-    返回 dict：lift_kg、retained_mass、vented_mass、gas_volume（同温下气体体积）、vented。
+    保留质量决定升力；轻于空气的气体按与环境同温计算（不计日照过热增益，偏保守），热空气按过热温差计算。
+    返回 dict：lift_kg、retained_mass、vented_mass、gas_volume（目标高度气体体积）、vented。
     """
     mu = gas_molar_ratio(gas_type)
+    hot_air = is_hot_air(gas_type)
     p = min(max(purity_fraction, 1e-6), 1.0)
     t_fill_k = fill_temp_c + KELVIN
     t_air_k = air_temp_c + KELVIN
@@ -122,19 +155,28 @@ def gas_cell_lift(max_volume, gas_volume_fill, purity_fraction, field_altitude_m
     if gas_volume_fill <= 0 or max_volume <= 0 or t_fill_k <= 0 or t_air_k <= 0 or t_gas_k <= 0:
         return {"lift_kg": 0.0, "retained_mass": 0.0, "vented_mass": 0.0, "gas_volume": 0.0, "vented": False}
     mixture = p * mu + 1.0 - p
-    rho_air_fill = calculate_air_pressure(field_altitude_m) / (0.2869 * t_fill_k)
+    p_field = calculate_air_pressure(field_altitude_m)
+    p_height = calculate_actual_air_pressure(height_abs_m, field_altitude_m, field_temp_c)
+    rho_air_fill = p_field / (0.2869 * t_fill_k)
     mass_fill = gas_volume_fill * rho_air_fill * mixture
-    rho_air_gas = calculate_air_pressure(height_abs_m) / (0.2869 * t_gas_k)
+    rho_air_gas = p_height / (0.2869 * t_gas_k)
     capacity_mass = max_volume * rho_air_gas * mixture
     retained = min(mass_fill, capacity_mass)
-    rho_air_amb = calculate_air_pressure(height_abs_m) / (0.2869 * t_air_k)
+    rho_air_amb = p_height / (0.2869 * t_air_k)
+    if hot_air:
+        lift_factor = max(t_gas_k / (t_air_k * mixture) - 1.0, 0.0)
+        gas_vol = retained / (rho_air_gas * mixture)
+    else:
+        lift_factor = max(1.0 / mixture - 1.0, 0.0)
+        gas_vol = retained / (rho_air_amb * mixture)
     return {
-        "lift_kg": max(retained * (1.0 / mixture - 1.0), 0.0),
+        "lift_kg": max(retained * lift_factor, 0.0),
         "retained_mass": retained,
         "vented_mass": mass_fill - retained,
-        "gas_volume": retained / (rho_air_amb * mixture),
+        "gas_volume": gas_vol,
         "vented": mass_fill > capacity_mass,
     }
+
 
 def calculate_altitude_loss(volume, altitude_m, gas_type, env_temp_c=None, superheat_k=0.0, purity_percent=99.0):
     """同一体积由海平面移到场地海拔的毛浮力损失（kg 当量）。"""
@@ -143,17 +185,26 @@ def calculate_altitude_loss(volume, altitude_m, gas_type, env_temp_c=None, super
     return max(lift0 - lift_h, 0.0) if lift0 > 0 else 0.0
 
 
+def calculate_temperature_effect(volume, altitude_m, gas_type, field_temp_c, superheat_k=0.0, purity_percent=99.0):
+    """场地实测温度相对同海拔标准大气温度的满充毛浮力变化（kg 当量）：低温为正（空气更密）、高温为负（空气更稀）。"""
+    if volume <= 0:
+        return 0.0
+    lift_actual = calculate_buoyant_lift(volume, altitude_m, gas_type, field_temp_c, superheat_k, purity_percent)
+    lift_isa = calculate_buoyant_lift(volume, altitude_m, gas_type, None, superheat_k, purity_percent)
+    return lift_actual - lift_isa
+
+
 def gas_expansion_ratio(field_altitude_m, height_m, field_temp_c, temp_diff_c=0.0, superheat_k=0.0, fill_temp_c=None):
     """气体由充装状态升至 height_m 白天最高温（含日照过热）时的体积膨胀比。
 
-    V2/V1 = (P_场地/P_高空)·(T_气体,高空/T_气体,充装)，充装时气体与环境同温；
-    fill_temp_c 缺省取场地夜间最低温（场地环境温度 − 昼夜温差/2）。
+    V2/V1 = (P_场地/P_高空)·(T_气体,高空/T_气体,充装)，高空气压按实测温度气柱静力平衡推算；
+    fill_temp_c 缺省取场地环境温度 field_temp_c。
     """
-    t_fill = (field_temp_c - temp_diff_c / 2.0 if fill_temp_c is None else fill_temp_c) + KELVIN
+    t_fill = (field_temp_c if fill_temp_c is None else fill_temp_c) + KELVIN
     t_gas = (actual_temperature(field_altitude_m + height_m, field_altitude_m, field_temp_c)
              + temp_diff_c / 2.0 + _to_float(superheat_k) + KELVIN)
     p_field = calculate_air_pressure(field_altitude_m)
-    p_height = calculate_air_pressure(field_altitude_m + height_m)
+    p_height = calculate_actual_air_pressure(field_altitude_m + height_m, field_altitude_m, field_temp_c)
     if t_fill <= 0 or t_gas <= 0 or p_height <= 0:
         return 1.0
     return (p_field / p_height) * (t_gas / t_fill)
@@ -165,14 +216,27 @@ def aux_ratio_from_fill(fill, margin=0.05):
 
 
 def fill_contraction_ratio(field_temp_c, temp_diff_c=0.0, fill_temp_c=None):
-    """充装后降到场地夜间最低温时氦气体积 ÷ 充装体积（≤ 1）；夜间充气时为 1。"""
-    if fill_temp_c is None:
-        return 1.0
+    """充装后降到场地夜间最低温时气体体积 ÷ 充装体积（≤ 1）；fill_temp_c 缺省取场地环境温度。"""
     t_cold = field_temp_c - temp_diff_c / 2.0 + KELVIN
-    t_fill = fill_temp_c + KELVIN
+    t_fill = (field_temp_c if fill_temp_c is None else fill_temp_c) + KELVIN
     if t_cold <= 0 or t_fill <= 0:
         return 1.0
     return min(t_cold / t_fill, 1.0)
+
+
+DIVIDE_TABLE = (
+    (2.0, 6), (3.0, 8), (4.0, 10), (5.0, 12), (6.0, 16), (7.0, 18),
+    (9.0, 24), (12.0, 32), (14.0, 40), (17.0, 48), (20.0, 56), (22.0, 64), (25.0, 72),
+)
+
+
+def recommend_divide_number(diameter_m):
+    """按赤道直径（或飞艇最大直径）推荐开片（瓣片）数量。"""
+    d = _to_float(diameter_m, 0.0)
+    for limit, count in DIVIDE_TABLE:
+        if d < limit:
+            return count
+    return 80
 
 
 def recommend_auxiliary_ratio(field_altitude_m, target_height_m, field_temp_c=20.0, temp_diff_c=0.0, superheat_k=0.0,

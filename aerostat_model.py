@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from aerostat_physics import (
-    KELVIN, actual_temperature, calculate_air_pressure, calculate_altitude_loss, calculate_buoyant_lift,
-    calculate_pressure_height, fill_contraction_ratio, gas_cell_lift, gas_expansion_ratio, gas_molar_ratio, kg_to_kn,
-    kn_to_kg, solve_tether_equilibrium,
+    KELVIN, actual_temperature, calculate_actual_air_pressure, calculate_air_pressure, calculate_altitude_loss,
+    calculate_buoyant_lift, calculate_pressure_height, calculate_temperature_effect, fill_contraction_ratio,
+    gas_cell_lift, gas_expansion_ratio, gas_molar_ratio, is_hot_air, kg_to_kn, kn_to_kg, solve_tether_equilibrium,
 )
-from aerostat_wind import WindField, WindProfile
+from aerostat_wind import MODE_REF10, WindField, WindProfile, gradient_height
 
 BOTTOM_ANGLE_WARNING_DEG = 5.0   # 底部悬链角低于此值仅提示，不判不合格
 MAX_SEARCH_SPEED = 70.0          # 最大允许风速搜索上限（目标高度处，m/s）
@@ -30,11 +30,38 @@ class CableSpec:
 
 @dataclass
 class Requirements:
-    cable_sf: float = 5.0
+    cable_sf: float = 4.0
     film_sf: float = 4.0
     survival_sf: float = 2.5
     min_angle_deg: float = 0.0       # 0 表示只要求缆绳不拖地
     overpressure_k: float = 1.2      # 运行超压 ≥ k × 阵风动压
+
+
+@dataclass
+class RopeStage:
+    """绳组的一级（同规格的一组绳或一组拉点）。count = 根数/个数；breaking_kn = 单根破断力（拉点为额定拉力），0 = 不校核。"""
+    key: str
+    label: str
+    count: int
+    breaking_kn: float = 0.0
+    is_pull: bool = False            # 拉点：额定拉力直接比较（不乘缆绳强度折减），要求取膜材/拉点安全系数
+    legs_per_rope: int = 1           # 每根绳的受力肢数：直绳/拉点 = 1，连续 V 形折返支绳 = 2
+
+
+@dataclass
+class MooringSpec:
+    """锚泊工况（地面停放）：锚泊风速单独取值，浮力按地面满充净浮力。
+
+    mode "sphere"：球体由 N 根锚泊主绳沿圆周均布拉向地锚，只受拉、背风侧松弛，扫描风向取最不利；
+    mode "nose"：飞艇头锥迎风系于锚泊塔，头锥合力 = √(阻力² + (净浮力 + 气动升力)²)。
+    stages 从受力源头（主绳/头锥一侧）排到囊体拉点，最后一级为锚泊拉点。
+    """
+    wind: WindProfile
+    mode: str = "sphere"
+    height: float = 10.0             # 囊体中心离地高度，m（风压按此高度取）
+    rope_angle_deg: float = 45.0     # 锚泊主绳与地面夹角（球体）
+    stages: list = None
+    directions: int = 12             # 一个均布间隔内的风向扫描点数
 
 
 @dataclass
@@ -80,10 +107,18 @@ class DesignInputs:
     seam_efficiency: float = 0.7
     overpressure_kpa: Optional[float] = None   # None：自动取 k × 工作阵风动压
     pull_points: int = 0
-    bridle_half_angle_deg: float = 30.0
-    load_nonuniformity: float = 1.5
+    bridle_v_angle_deg: float = 30.0           # 前级绳拉成“V”形，V 两边之间的夹角；分叉半角 = 它的一半
+    load_nonuniformity: float = 1.25
     pull_point_rating_kn: float = 0.0
     membrane_shapes: Optional[list] = None     # 回转椭球分段 [(赤道半径, 极半轴)]；None 时按 max_radius 的球/圆柱近似
+    tether_stages: Optional[list] = None       # 系留绳组 [RopeStage]，从旋转连接器排到支绳1（不含主缆与拉点）
+    mooring: Optional[MooringSpec] = None
+    rope_strength_factor: float = 0.8          # 绳组接头效率 × 老化折减（同缆绳）
+    pull_point_label: str = "系留拉点"
+
+    @property
+    def bridle_half_angle_deg(self):
+        return max(self.bridle_v_angle_deg, 0.0) / 2.0
 
 
 def hull_aero_areas(volume, aoa_deg, cl_alpha, induced_k):
@@ -108,12 +143,12 @@ def _gas_state(inp):
     t_hot = actual_temperature(z_abs, inp.altitude, inp.field_temp_c) + inp.temp_diff_c / 2.0
     r_fill = _clamp(inp.aux_ratio, 0.0, 0.95)
     leak = inp.surface_area * max(inp.leakage_rate, 0.0) * max(inp.stay_days, 0.0)
-    t_cold = inp.field_temp_c - inp.temp_diff_c / 2.0
-    t_fill = t_cold if inp.fill_temp_c is None else inp.fill_temp_c
+    t_fill = inp.field_temp_c if inp.fill_temp_c is None else inp.fill_temp_c
     x_min = fill_contraction_ratio(inp.field_temp_c, inp.temp_diff_c, inp.fill_temp_c)
     leak_ratio = leak / volume if volume > 0 else 0.0
     expansion = gas_expansion_ratio(inp.altitude, inp.target_height, inp.field_temp_c, inp.temp_diff_c, inp.superheat_k,
                                     inp.fill_temp_c)
+    hot_air = is_hot_air(inp.gas_type)
     notes = []
     if leak > 0 and inp.purity_decay_per_day > 0 and inp.stay_days > 0:
         notes.append("氦气逃逸率与纯度衰减同时填写，二者叠加计入末期浮力损失，可能重复；"
@@ -141,7 +176,7 @@ def _gas_state(inp):
 
     def lift_kg(gas_volume_fill, purity):
         cell = gas_cell_lift(volume, gas_volume_fill, purity / 100.0, inp.altitude, t_fill,
-                             z_abs, t_hot, inp.superheat_k, inp.gas_type)
+                             z_abs, t_hot, inp.superheat_k, inp.gas_type, field_temp_c=inp.field_temp_c)
         return cell["lift_kg"], cell
 
     lift_start, cell_start = lift_kg(v0, inp.purity)
@@ -154,10 +189,18 @@ def _gas_state(inp):
     cell_gov = cell_end if inp.stay_days > 0 else cell_start
 
     # 毛浮力逐项分解（kg）：场地总浮升力 + 各项变化 = 设计毛浮力。氦气浮力只取决于氦气质量，高度、气温只通过排气影响它
-    field_total = calculate_buoyant_lift(volume, inp.altitude, inp.gas_type, inp.field_temp_c, 0.0, inp.purity)
+    sh_ref = inp.superheat_k if hot_air else 0.0
+    field_total = calculate_buoyant_lift(volume, inp.altitude, inp.gas_type, inp.field_temp_c, sh_ref, inp.purity)
+    unit_lift = field_total / volume if volume > 0 else 0.0
+    temp_effect = calculate_temperature_effect(volume, inp.altitude, inp.gas_type, inp.field_temp_c, sh_ref, inp.purity)
     purity_fraction = _clamp(inp.purity / 100.0, 1e-6, 1.0)
     mixture = purity_fraction * gas_molar_ratio(inp.gas_type) + 1.0 - purity_fraction
-    lift_filled = (cell_start["retained_mass"] + cell_start["vented_mass"]) * (1.0 / mixture - 1.0)
+    if hot_air:
+        t_air_k = t_hot + KELVIN
+        lift_factor = max((t_air_k + inp.superheat_k) / (t_air_k * mixture) - 1.0, 0.0) if t_air_k > 0 else 0.0
+    else:
+        lift_factor = max(1.0 / mixture - 1.0, 0.0)
+    lift_filled = (cell_start["retained_mass"] + cell_start["vented_mass"]) * lift_factor
     lift_steps = [("fill", "未充满容积", fill * field_total - field_total),
                   ("fill_temp", "充装温度", lift_filled - fill * field_total),
                   ("vent", "高温膨胀排气", lift_start - lift_filled)]
@@ -178,7 +221,8 @@ def _gas_state(inp):
     aux_area, aux_height = inp.aux_geometry(r_cap)
 
     # 各工况下氦气与副气囊空气的体积：总容积不变，氦气体积随气压、气温变化，空气 = 总容积 − 氦气
-    p_field, p_target = calculate_air_pressure(inp.altitude), calculate_air_pressure(z_abs)
+    p_field = calculate_air_pressure(inp.altitude)
+    p_target = calculate_actual_air_pressure(z_abs, inp.altitude, inp.field_temp_c)
     t_fill_k = t_fill + KELVIN
     t_target_cold_k = actual_temperature(z_abs, inp.altitude, inp.field_temp_c) - inp.temp_diff_c / 2.0 + KELVIN
     v_left = max(v_effective - leak, 0.0)
@@ -197,9 +241,9 @@ def _gas_state(inp):
     if inp.stay_days > 0:
         volume_states.append(volume_state("hot_end", "目标高度·白天最热（滞空末期）", v_left * expansion))
     fill_target = min(fill_target_raw, 1.0)
-    air_cold = (1.0 - fill * x_min) * volume
+    air_ground = (1.0 - fill) * volume
     air_target = (1.0 - fill_target) * volume
-    exchange = max(air_cold - air_target, 0.0)
+    exchange = max(air_ground - air_target, 0.0)
     climb_time_min = inp.target_height / inp.climb_speed / 60.0 if inp.climb_speed > 0 and inp.target_height > 0 else 0.0
     fill_end = max(v_effective / volume - leak_ratio, 0.0) if volume > 0 else 0.0
     return {
@@ -238,7 +282,9 @@ def _gas_state(inp):
         "pressure_height": calculate_pressure_height(inp.altitude, inp.field_temp_c, inp.temp_diff_c,
                                                      inp.superheat_k, r_free, fill_temp_c=inp.fill_temp_c),
         "field_total_lift_kg": field_total,
-        "altitude_loss_kg": calculate_altitude_loss(volume, inp.altitude, inp.gas_type, inp.field_temp_c, 0.0,
+        "unit_lift_kg_m3": unit_lift,
+        "temp_effect_kg": temp_effect,
+        "altitude_loss_kg": calculate_altitude_loss(volume, inp.altitude, inp.gas_type, inp.field_temp_c, sh_ref,
                                                     inp.purity),
     }
 
@@ -368,7 +414,7 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
     cable_strength = cable.breaking_force_kn * cable.strength_factor
     cable_sf = cable_strength / peak_tension if cable_strength > 0 and peak_tension > 0 else None
     if cable_sf is not None and cable_sf < req_sf:
-        failures.append(f"缆绳安全系数 {cable_sf:.2f} 小于要求 {req_sf:g}")
+        failures.append(f"主系留缆安全系数 {cable_sf:.2f} 小于要求 {req_sf:g}")
 
     # 膜材与超压：运行超压 ≥ k × 阵风动压，否则迎风面凹陷
     q_peak_body = beta_t * q_t
@@ -392,13 +438,24 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
                 failures.append(f"膜材安全系数 {film['sf']:.2f} 小于要求 {req_sf_film(req, working):g}")
 
     pull = {"load": None, "sf": None}
+    stages = list(inp.tether_stages or [])
     if inp.pull_points > 0:
-        pull["load"] = (top_peak * max(inp.load_nonuniformity, 1.0)
-                        / (inp.pull_points * math.cos(math.radians(_clamp(inp.bridle_half_angle_deg, 0.0, 80.0)))))
-        if inp.pull_point_rating_kn > 0:
-            pull["sf"] = inp.pull_point_rating_kn / pull["load"]
-            if pull["sf"] < req_sf_film(req, working):
-                failures.append(f"拉点安全系数 {pull['sf']:.2f} 小于要求 {req_sf_film(req, working):g}")
+        stages.append(RopeStage("PullPoint", inp.pull_point_label, inp.pull_points, inp.pull_point_rating_kn, True))
+    rope_rows, rope_failures = staged_rope_loads(
+        top_peak, stages, inp.bridle_half_angle_deg, inp.load_nonuniformity, inp.rope_strength_factor,
+        req_sf, req_sf_film(req, working))
+    failures += rope_failures
+    pull_rows = [r for r in rope_rows if r["is_pull"]]
+    if pull_rows:
+        pull = {"load": pull_rows[-1]["load"], "sf": pull_rows[-1]["sf"]}
+
+    if working and wind.profile.mode == MODE_REF10:
+        zg = gradient_height(inp.terrain)
+        if zg is not None and h > zg + 1e-6 and abs(getattr(wind.profile, "upper_shear", 0.0)) < 1e-9:
+            warnings.append(
+                f"目标高度 {h:.0f} m 超过梯度风高度 {zg:.0f} m，GB 50009 在 {zg:.0f} m 以上取恒定平均风速（未计高空风切变，可能偏乐观）；"
+                "建议填写“高空风切变率”或改用目标高度设计风速/自定义风廓线表"
+            )
 
     return {
         "wind": {"speed_target": wind.profile.speed(h), "speed_10": wind.profile.speed(10.0),
@@ -413,6 +470,7 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
         "cable_sf": cable_sf,
         "film": film,
         "pull": pull,
+        "ropes": rope_rows,
         "lift_deficit": deficit,
         "failures": failures,
         "warnings": warnings,
@@ -422,6 +480,179 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
 
 def req_sf_film(req, working):
     return req.film_sf if working else req.survival_sf
+
+
+def staged_rope_loads(force_kn, stages, half_angle_deg, nonuniformity, strength_factor, req_rope, req_pull,
+                      parent_count=1, prefix_text=""):
+    """逐级分叉的绳组载荷与安全系数。
+
+    force_kn 为上一级（parent_count 条受力肢）中受力最大一肢的拉力；本级有效受力肢数 eff_n = count × legs_per_rope
+    （直绳/拉点 legs_per_rope = 1；穿过鸡心环对折成 V 形的连续支绳 legs_per_rope = 2，1 根绳有 2 条受力肢与 2 个端头）。
+    当 eff_n > 上级受力肢数时发生分叉，分出的各肢与上级成“V”形半角 θ：单肢 = 上级单肢 × 上级肢数 ÷ (eff_n · cosθ)。
+    载荷不均系数 K 只乘一次（不逐级累乘），且只用于发生分叉后的各级；返回 (逐级结果列表, 不合格文字列表)。
+    """
+    cos_b = math.cos(math.radians(_clamp(half_angle_deg, 0.0, 80.0)))
+    k = max(nonuniformity, 1.0)
+    base_legs = max(int(parent_count), 1)
+    per, n_parent = force_kn, base_legs
+    rows, failures = [], []
+    for stage in stages or []:
+        n = int(stage.count)
+        if n <= 0:
+            continue
+        legs = max(int(stage.legs_per_rope), 1)
+        eff_n = n * legs
+        split = eff_n > n_parent
+        per = per * n_parent / eff_n / (cos_b if split else 1.0)
+        n_parent = eff_n
+        load = per * (k if eff_n > base_legs else 1.0)
+        required = req_pull if stage.is_pull else req_rope
+        strength = stage.breaking_kn * (1.0 if stage.is_pull else strength_factor)
+        sf = strength / load if strength > 0 and load > 0 else None
+        rows.append({"key": stage.key, "label": stage.label, "count": n, "legs": eff_n, "load": load, "sf": sf,
+                     "required": required, "is_pull": stage.is_pull, "breaking": stage.breaking_kn})
+        if sf is not None and sf < required:
+            failures.append(f"{prefix_text}{stage.label}安全系数 {sf:.2f} 小于要求 {required:g}")
+    return rows, failures
+
+
+def _solve_linear(matrix, rhs):
+    """小型线性方程组（高斯消元，部分主元）；奇异返回 None。"""
+    n = len(rhs)
+    a = [list(row) + [rhs[i]] for i, row in enumerate(matrix)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(a[r][col]))
+        if abs(a[pivot][col]) < 1e-12:
+            return None
+        a[col], a[pivot] = a[pivot], a[col]
+        for r in range(n):
+            if r != col:
+                f = a[r][col] / a[col][col]
+                for c in range(col, n + 1):
+                    a[r][c] -= f * a[col][c]
+    return [a[i][n] / a[i][i] for i in range(n)]
+
+
+def _tension_only(directions, force, iterations=60):
+    """只受拉绳系的平衡：Σ Tᵢ·uᵢ + F = 0，Tᵢ = max(0, −uᵢ·δ)（各绳刚度相同、小位移）。
+
+    势能 ½Σmax(0, −uᵢ·δ)² − F·δ 为凸函数，按活动集牛顿迭代；松弛（受压）的绳自动退出。
+    返回张力列表，无解（绳系无法平衡该外力）返回 None。
+    """
+    dim = len(force)
+    scale = math.sqrt(sum(f * f for f in force)) or 1.0
+    active = [True] * len(directions)
+    tensions = None
+    for _ in range(iterations):
+        matrix = [[sum(u[i] * u[j] for u, on in zip(directions, active) if on) for j in range(dim)] for i in range(dim)]
+        delta = _solve_linear(matrix, list(force))
+        if delta is None:
+            return None
+        tensions = [-sum(u[i] * delta[i] for i in range(dim)) for u in directions]
+        new_active = [t > 1e-12 * scale for t in tensions]
+        if new_active == active:
+            break
+        if not any(new_active):
+            return None
+        active = new_active
+    else:
+        return None
+    tensions = [max(t, 0.0) for t in tensions]
+    residual = [force[i] + sum(t * u[i] for t, u in zip(tensions, directions)) for i in range(dim)]
+    if math.sqrt(sum(r * r for r in residual)) > 1e-6 * scale:
+        return None
+    return tensions
+
+
+def anchor_line_tensions(drag_kn, lift_kn, count, elevation_deg, wind_dir_deg=0.0):
+    """球体 N 根锚泊主绳沿圆周均布、与地面夹角 γ，受水平风阻 D（沿 +x）与向上净升力 L。
+
+    迎风侧绳张紧、背风侧松弛退出受力。若 D > L·cotγ（风把球体压向地面，绳系无法单独平衡），
+    按“地面接触”处理：竖向由地面支承，迎风绳只平衡水平风阻。返回 (各绳张力, 是否地面接触)。
+    """
+    gamma = math.radians(_clamp(elevation_deg, 5.0, 85.0))
+    c, s = math.cos(gamma), math.sin(gamma)
+    azimuths = [math.radians(wind_dir_deg) + 2.0 * math.pi * i / count for i in range(count)]
+    dirs3 = [(c * math.cos(a), c * math.sin(a), -s) for a in azimuths]
+    tensions = _tension_only(dirs3, (drag_kn, 0.0, max(lift_kn, 0.0))) if lift_kn > 0 else None
+    if tensions is not None:
+        return tensions, False
+    dirs2 = [(c * math.cos(a), c * math.sin(a)) for a in azimuths]
+    tensions = _tension_only(dirs2, (drag_kn, 0.0))
+    return (tensions or [0.0] * count), True
+
+
+def ground_full_lift_kg(inp):
+    """锚泊浮力：地面满充（氦气占满全部容积）、夜间最低气温（空气密度最大）时的毛浮力，kg。"""
+    t_cold = inp.field_temp_c - inp.temp_diff_c / 2.0
+    superheat = inp.superheat_k if is_hot_air(inp.gas_type) else 0.0
+    return calculate_buoyant_lift(inp.volume, inp.altitude, inp.gas_type, t_cold, superheat, inp.purity)
+
+
+def evaluate_mooring(inp, mass_total_kg):
+    """锚泊工况校核（风压取阵风峰值；要求取生存安全系数）。"""
+    spec = inp.mooring
+    req = inp.requirements
+    t_cold = inp.field_temp_c - inp.temp_diff_c / 2.0
+    field = WindField(spec.wind, inp.altitude, t_cold, inp.terrain, inp.gust_override, inp.free_turbulence)
+    z = max(spec.height, 1.0)
+    q = field.pressure(z)
+    beta = field.gust(z)
+    q_peak = q * beta
+    gross_kg = ground_full_lift_kg(inp)
+    net_lift = kg_to_kn(gross_kg - mass_total_kg)
+    drag = inp.drag_area * q_peak
+    aero = inp.lift_area * q_peak
+    stages = list(spec.stages or [])
+    failures, warnings = [], []
+    result = {"speed_10": spec.wind.speed(10.0), "speed": spec.wind.speed(z), "height": z, "pressure_kpa": q,
+              "gust": beta, "gross_lift_kg": gross_kg, "net_lift": net_lift, "drag": drag, "aero_lift": aero,
+              "mode": spec.mode, "rope_angle_deg": spec.rope_angle_deg, "main_tension": None, "resultant": None,
+              "direction_deg": None, "contact": False, "taut": None, "main_count": 0, "tensions": [],
+              "stages": [], "pull": {"load": None, "sf": None}}
+    if net_lift <= 0:
+        warnings.append("地面满充净浮力 ≤ 0，锚泊时囊体不上浮，锚泊绳不受浮力拉力（仅按风阻校核）")
+    vertical = max(net_lift, 0.0) + aero
+
+    if spec.mode == "sphere":
+        main = stages[0] if stages else None
+        count = int(main.count) if main is not None else 0
+        if count < 3:
+            failures.append("锚泊主绳数量少于 3 根，无法稳定锚泊球体")
+            result.update(failures=failures, warnings=warnings, ok=False)
+            return result
+        sector = 360.0 / count
+        worst = (-1.0, None, None, False)
+        points = max(int(spec.directions), 2)
+        for i in range(points + 1):
+            direction = sector * i / points
+            tensions, contact = anchor_line_tensions(drag, vertical, count, spec.rope_angle_deg, direction)
+            top = max(tensions)
+            if top > worst[0]:
+                worst = (top, direction, tensions, contact)
+        top, direction, tensions, contact = worst
+        result.update(main_tension=top, direction_deg=direction, contact=contact, main_count=count,
+                      tensions=list(tensions),
+                      taut=sum(1 for t in tensions if t > 1e-6 * max(top, 1e-9)))
+        if contact:
+            warnings.append(f"锚泊风下风阻 {kn_to_kg(drag):.0f} kgf 超过 净浮力×cot{spec.rope_angle_deg:g}°，"
+                            "球体被压向地面，竖向由地面支承，迎风锚泊绳承担全部水平风阻；应设地面防磨垫")
+        rows, fails = staged_rope_loads(top, stages, inp.bridle_half_angle_deg, inp.load_nonuniformity,
+                                        inp.rope_strength_factor, req.survival_sf, req.survival_sf,
+                                        parent_count=count, prefix_text="锚泊工况：")
+    else:
+        resultant = math.hypot(drag, vertical)
+        result.update(resultant=resultant, main_tension=resultant)
+        rows, fails = staged_rope_loads(resultant, stages, inp.bridle_half_angle_deg, inp.load_nonuniformity,
+                                        inp.rope_strength_factor, req.survival_sf, req.survival_sf,
+                                        parent_count=1, prefix_text="锚泊工况：")
+    failures += fails
+    result["stages"] = rows
+    pull_rows = [r for r in rows if r["is_pull"]]
+    if pull_rows:
+        result["pull"] = {"load": pull_rows[-1]["load"], "sf": pull_rows[-1]["sf"]}
+    result.update(failures=failures, warnings=warnings, ok=not failures)
+    return result
 
 
 def find_max_wind_scale(evaluate, scale_high, iterations=26):
@@ -477,7 +708,7 @@ def wind_sweep(inp, result, speeds_10):
     return rows
 
 
-def analyze(inp):
+def analyze(inp, compute_max_wind=True, compute_deficit=True):
     """对一个设计点做完整评估。"""
     inp.cable = inp.cable or CableSpec()
     inp.requirements = inp.requirements or Requirements()
@@ -496,21 +727,25 @@ def analyze(inp):
     survival_field = field(inp.survival_wind or inp.work_wind)
     req = inp.requirements
 
-    work = _evaluate_case(inp, static_net_kn, work_field, req.cable_sf, True)
+    work = _evaluate_case(inp, static_net_kn, work_field, req.cable_sf, True, compute_deficit=compute_deficit)
     survival = _evaluate_case(inp, static_net_kn, survival_field, req.survival_sf, False,
+                              compute_deficit=compute_deficit,
                               auto_overpressure_kpa=work["film"]["required_kpa"],
                               fixed_length=work["mean"]["cable_length"] if work["mean"]["flyable"] else None)
 
     speed_h = work_field.profile.speed(inp.target_height)
-    scale_high = MAX_SEARCH_SPEED / speed_h if speed_h > 0 else 1.0
-    scale = find_max_wind_scale(
-        lambda s: _evaluate_case(inp, static_net_kn, work_field.scaled(s), req.cable_sf, True, 80, False), scale_high)
-    max_wind = {
-        "scale": scale,
-        "speed_target": speed_h * scale,
-        "speed_10": work_field.profile.speed(10.0) * scale,
-        "unbounded": scale >= scale_high,
-    }
+    if compute_max_wind:
+        scale_high = MAX_SEARCH_SPEED / speed_h if speed_h > 0 else 1.0
+        scale = find_max_wind_scale(
+            lambda s: _evaluate_case(inp, static_net_kn, work_field.scaled(s), req.cable_sf, True, 80, False), scale_high)
+        max_wind = {
+            "scale": scale,
+            "speed_target": speed_h * scale,
+            "speed_10": work_field.profile.speed(10.0) * scale,
+            "unbounded": scale >= scale_high,
+        }
+    else:
+        max_wind = None
     return {
         "gas": gas,
         "mass_total_kg": mass_total,
@@ -520,4 +755,59 @@ def analyze(inp):
         "work": work,
         "survival": survival,
         "max_wind": max_wind,
+        "mooring": evaluate_mooring(inp, mass_total) if inp.mooring is not None else None,
     }
+
+
+def recommend_aerostat_size(build_case, low=1.5, high=40.0, max_size=300.0, min_angle_deg=15.0,
+                            step=0.1, iterations=18):
+    """按当前载荷、场地环境与工作风速智能初选最小可行尺寸（气球直径 / 飞艇总长，m）。
+
+    build_case(size) 返回 (DesignInputs, 有效载荷 kg)。
+    可行判据：
+      1) 静风裕度：静净浮力 ≥ 垂直缆重 + max(8% 毛浮力, 15% 载荷, 2 kgf)，保证无风可靠升空；
+      2) 工作风姿态：平均风与峰值阵风下缆绳均不拖地，且平均风锚点悬链角 ≥ max(要求最小离地角, min_angle_deg)。
+    """
+    probe_inp, _ = build_case(high)
+    probe_inp.cable = probe_inp.cable or CableSpec()
+    probe_inp.requirements = probe_inp.requirements or Requirements()
+    if _gas_state(probe_inp)["lift_governing_kg"] <= 0:
+        return 10.0
+
+    def feasible(size):
+        inp, payload_kg = build_case(size)
+        inp.cable = inp.cable or CableSpec()
+        inp.requirements = inp.requirements or Requirements()
+        inp.membrane_shapes = None
+        gas = _gas_state(inp)
+        if gas["lift_governing_kg"] <= 0:
+            return False
+        static_net_kg = gas["lift_governing_kg"] - (inp.fixed_mass + gas["aux_mass"])
+        cable_vertical_kg = inp.cable.unit_weight_kg_m * max(inp.target_height, 0.0)
+        reserve_kg = max(0.08 * gas["lift_governing_kg"], 0.15 * max(payload_kg, 0.0), 2.0)
+        if static_net_kg < cable_vertical_kg + reserve_kg:
+            return False
+        t_cold = inp.field_temp_c - inp.temp_diff_c / 2.0
+        work_field = WindField(inp.work_wind, inp.altitude, t_cold, inp.terrain, inp.gust_override, inp.free_turbulence)
+        work = _evaluate_case(inp, kg_to_kn(static_net_kg), work_field, inp.requirements.cable_sf, True, 80, False)
+        req_angle = max(inp.requirements.min_angle_deg, min_angle_deg)
+        return bool(work["mean"]["flyable"] and work["peak"]["flyable"] and work["mean"]["angle_deg"] >= req_angle)
+
+    if feasible(low):
+        return round(math.ceil(low / step - 1e-9) * step, 4)
+    lo, hi = low, high
+    while not feasible(hi) and hi < max_size:
+        lo = hi
+        hi = min(hi * 1.8, max_size)
+    if not feasible(hi):
+        return round(hi, 2)
+    for _ in range(iterations):
+        mid = 0.5 * (lo + hi)
+        if feasible(mid):
+            hi = mid
+        else:
+            lo = mid
+    size = math.ceil(hi / step - 1e-9) * step
+    if not feasible(size) and size + step <= max_size:
+        size += step
+    return round(size, 4)

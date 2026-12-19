@@ -19,6 +19,7 @@ from aerostat_physics import KGF_PER_KN, kn_to_kg
 from aerostat_wind import WIND_MODES, beaufort_level, beaufort_text
 
 CN_BODY, CN_HEAD, LATIN = "宋体", "黑体", "Times New Roman"
+NAVY, SLATE, WHITE = RGBColor(0x0D, 0x1F, 0x3C), RGBColor(0x1E, 0x3A, 0x5F), RGBColor(0xFF, 0xFF, 0xFF)
 GREEN, RED, ORANGE, GREY = RGBColor(0x2E, 0x7D, 0x32), RGBColor(0xC6, 0x28, 0x28), RGBColor(0xEF, 0x6C, 0x00), RGBColor(0x55, 0x55, 0x55)
 TEXT_WIDTH_CM = 16.0
 VERDICT_COLORS = {"合格": GREEN, "不合格": RED, "未校核": ORANGE, "提示": ORANGE}
@@ -220,7 +221,10 @@ class Report:
     # ---- 文字块
     def heading(self, level, text):
         paragraph = self.doc.add_heading(level=level)
-        _set_run_font(paragraph.add_run(text), CN_HEAD, {1: 16, 2: 14, 3: 12}[level], bold=True)
+        color = NAVY if level == 1 else (SLATE if level == 2 else RGBColor(0x1E, 0x29, 0x3B))
+        _set_run_font(paragraph.add_run(text), CN_HEAD, {1: 16, 2: 14, 3: 12}[level], bold=True, color=color)
+        if level == 1:
+            _borders_paragraph(paragraph, color="1976D2", sz="10", space="4")
         return paragraph
 
     def para(self, text, indent=True, bold=False, size=12, align=None, color=None, space_after=4):
@@ -286,23 +290,27 @@ class Report:
         table = self.doc.add_table(rows=1, cols=columns)
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.autofit = False
-        _borders(table._tbl.tblPr, top=("single", 12, "000000"), bottom=("single", 12, "000000"), left=None, right=None,
-                 insideH=("single", 2, "BFBFBF"), insideV=None)
+        _borders(table._tbl.tblPr, top=("single", 12, "0D1F3C"), bottom=("single", 12, "0D1F3C"), left=None, right=None,
+                 insideH=("single", 2, "D7E0EC"), insideV=None)
         head = table.rows[0]
         self._row_flags(head, header=True)
         for index, text in enumerate(headers):
-            self._cell(head.cells[index], text, widths[index], "c", size, bold=True, fill="EDF2F8", bottom=True)
+            self._cell(head.cells[index], text, widths[index], "c", size, bold=True, color=WHITE, fill="1E3A5F", bottom=True)
+        data_idx = 0
         for row in rows:
             cells = table.add_row()
             self._row_flags(cells)
             if isinstance(row, str):
                 merged = cells.cells[0].merge(cells.cells[-1])
-                self._cell(merged, row, sum(widths), "l", size, bold=True, fill="F5F5F5")
+                self._cell(merged, row, sum(widths), "l", size, bold=True, color=NAVY, fill="E8EEF6")
                 continue
+            data_idx += 1
+            row_fill = "F8FAFC" if data_idx % 2 == 0 else None
             for index, text in enumerate(row):
                 text = "" if text is None else str(text)
                 color = VERDICT_COLORS.get(text)
-                self._cell(cells.cells[index], text, widths[index], align[index], size, bold=color is not None, color=color)
+                self._cell(cells.cells[index], text, widths[index], align[index], size, bold=color is not None,
+                           color=color, fill=row_fill)
         if len(rows) <= 14:   # 短表不跨页
             for row in table.rows[:-1]:
                 for cell in row.cells:
@@ -370,16 +378,36 @@ class Report:
 
     def cover(self):
         doc = self.doc
-        for _ in range(4):
+        # 顶部深蓝+青色工程报告饰条
+        banner = doc.add_table(rows=2, cols=1)
+        banner.alignment = WD_TABLE_ALIGNMENT.CENTER
+        banner.autofit = False
+        _borders(banner._tbl.tblPr, top=None, bottom=None, left=None, right=None, insideH=None, insideV=None)
+        self._cell(banner.rows[0].cells[0], f"{self.name}  ·  工程设计计算与校核技术报告", TEXT_WIDTH_CM, "l", 11,
+                   bold=True, color=WHITE, fill="0D1F3C")
+        self._cell(banner.rows[1].cells[0], "", TEXT_WIDTH_CM, "l", 3, fill="00ACC1")
+        for _ in range(3):
             doc.add_paragraph()
         paragraph = doc.add_paragraph()
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        _set_run_font(paragraph.add_run(self.title), CN_HEAD, 26, bold=True)
-        paragraph.paragraph_format.space_after = Pt(14)
+        _set_run_font(paragraph.add_run(self.title), CN_HEAD, 26, bold=True, color=NAVY)
+        paragraph.paragraph_format.space_after = Pt(10)
         paragraph = doc.add_paragraph()
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        _set_run_font(paragraph.add_run("工程设计计算与校核报告"), CN_HEAD, 16, color=GREY)
-        for _ in range(5):
+        _set_run_font(paragraph.add_run("工程设计计算、气动载荷与结构强度校核报告"), CN_HEAD, 14, color=SLATE)
+        paragraph.paragraph_format.space_after = Pt(18)
+
+        # 封面综合校核结论色块框
+        ok, verdict_text = self.overall()
+        vbox = doc.add_table(rows=1, cols=1)
+        vbox.alignment = WD_TABLE_ALIGNMENT.CENTER
+        vbox.autofit = False
+        _borders(vbox._tbl.tblPr, top=("single", 8, "2E7D32" if ok else "C62828"),
+                 bottom=("single", 8, "2E7D32" if ok else "C62828"),
+                 left=("single", 24, "2E7D32" if ok else "C62828"), right=None, insideH=None, insideV=None)
+        self._cell(vbox.rows[0].cells[0], f"综合校核结论：{verdict_text}", 14.0, "c", 13, bold=True,
+                   color=GREEN if ok else RED, fill="E8F5E9" if ok else "FFEBEE")
+        for _ in range(3):
             doc.add_paragraph()
         info = self.info
         rows = [("项目名称", info.get("project") or self.title), ("报告编号", info.get("number") or "—"),
@@ -389,14 +417,14 @@ class Report:
         table = doc.add_table(rows=len(rows), cols=2)
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.autofit = False
-        _borders(table._tbl.tblPr, top=None, bottom=("single", 6, "000000"), left=None, right=None,
-                 insideH=("single", 4, "999999"), insideV=None)
+        _borders(table._tbl.tblPr, top=("single", 8, "0D1F3C"), bottom=("single", 8, "0D1F3C"), left=None, right=None,
+                 insideH=("single", 4, "D7E0EC"), insideV=None)
         for index, (label, value) in enumerate(rows):
-            self._cell(table.rows[index].cells[0], label + "：", 4.0, "r", 13, bold=True)
-            self._cell(table.rows[index].cells[1], value, 8.5, "l", 13)
+            self._cell(table.rows[index].cells[0], label + "：", 4.2, "r", 12, bold=True, color=NAVY, fill="F4F7FB")
+            self._cell(table.rows[index].cells[1], value, 8.8, "l", 12)
             for cell in table.rows[index].cells:
-                cell.paragraphs[0].paragraph_format.space_before = Pt(6)
-                cell.paragraphs[0].paragraph_format.space_after = Pt(6)
+                cell.paragraphs[0].paragraph_format.space_before = Pt(5)
+                cell.paragraphs[0].paragraph_format.space_after = Pt(5)
         for _ in range(2):
             doc.add_paragraph()
         self.table(None, ["版本", "日期", "编制", "说明"],
@@ -416,8 +444,8 @@ class Report:
             ("静净浮力（未计缆绳）", f"{n(self.res['static_net_kg'], 1)} kgf", "> 0", "合格" if self.res["static_net_kg"] > 0 else "不合格"),
             ("工作风下净浮力（扣缆绳）", f"{n(kn_to_kg(mean['net_buoyancy']), 1)} kgf" if mean["flyable"] else "缆绳拖地", "> 0",
              "合格" if mean["flyable"] else "不合格"),
-            ("缆绳安全系数 · 工作风", n(work["cable_sf"]), f"≥ {req.cable_sf:g}", verdict_of(work["cable_sf"], req.cable_sf)),
-            ("缆绳安全系数 · 生存风", n(surv["cable_sf"]), f"≥ {req.survival_sf:g}", verdict_of(surv["cable_sf"], req.survival_sf)),
+            ("主系留缆安全系数 · 工作风", n(work["cable_sf"]), f"≥ {req.cable_sf:g}", verdict_of(work["cable_sf"], req.cable_sf)),
+            ("主系留缆安全系数 · 生存风", n(surv["cable_sf"]), f"≥ {req.survival_sf:g}", verdict_of(surv["cable_sf"], req.survival_sf)),
             ("膜材安全系数 · 工作风", n(work["film"]["sf"]), f"≥ {req.film_sf:g}", verdict_of(work["film"]["sf"], req.film_sf)),
             ("锚点悬链角 · 工作风", f"{n(mean['angle_deg'], 1)}°" if mean["flyable"] else "拖地",
              f"≥ {req.min_angle_deg:g}°" if req.min_angle_deg > 0 else "不拖地", "合格" if self._angle_ok() else "不合格"),
@@ -551,7 +579,7 @@ class Report:
             ("副气囊比例（占总容积）", n(inp.aux_ratio, 3), "—"),
             ("气体充盈度（输入）", n(inp.fill_fraction, 3) if inp.fill_fraction is not None else "自动（刚好充满）", "—"),
             ("滞空末期充盈度目标", n(inp.fill_end_target, 3) if inp.fill_end_target is not None else "未指定", "—"),
-            ("充气时气温", n(inp.fill_temp_c, 1) if inp.fill_temp_c is not None else "自动（夜间最低温）", "℃"),
+            ("充气时气温", n(inp.fill_temp_c, 1) if inp.fill_temp_c is not None else "自动（场地环境温度）", "℃"),
             ("氦气透氦率（逃逸率）", n(inp.leakage_rate, 4), "m³/(m²·天)"), ("纯度衰减", n(inp.purity_decay_per_day, 2), "%/天"),
             ("升降速度", n(inp.climb_speed, 2), "m/s")])
         self.heading(2, "2.5  系留缆绳")
@@ -573,10 +601,31 @@ class Report:
             "膜材与拉点",
             ("膜材抗拉强度（经纬向较小者）", n(inp.film_strength_n5cm, 0) if inp.film_strength_n5cm > 0 else "未输入", "N/5cm"),
             ("接缝效率", n(inp.seam_efficiency, 2), "—"), ("运行超压（内部恒定压强）", overpressure, "Pa"),
-            ("拉点数量", f"{inp.pull_points}" if inp.pull_points > 0 else "未设", "个"),
-            ("吊带半角", n(inp.bridle_half_angle_deg, 0), "°"), ("载荷不均系数", n(inp.load_nonuniformity, 2), "—"),
-            ("拉点额定拉力", force_text(inp.pull_point_rating_kn) if inp.pull_point_rating_kn > 0 else "未输入", "—")],
+            ("系留拉点数量", f"{inp.pull_points}" if inp.pull_points > 0 else "未设", "个"),
+            ("V 形夹角（两边之间）", n(inp.bridle_v_angle_deg, 0), "°"),
+            ("分叉半角 θ（= V 形夹角 ÷ 2）", n(inp.bridle_half_angle_deg, 1), "°"),
+            ("载荷不均系数", n(inp.load_nonuniformity, 2), "—"),
+            ("系留拉点额定拉力", force_text(inp.pull_point_rating_kn) if inp.pull_point_rating_kn > 0 else "未输入", "—")]
+            + self._rope_input_rows(),
             widths=(6.4, 6.6, 3.0))
+
+    def _rope_input_rows(self):
+        inp = self.inp
+        rows = []
+        if inp.tether_stages:
+            rows.append("系留绳组（旋转连接器 → 拉点）")
+            rows += [(s.label, f"{s.count} 根，破断力 {force_text(s.breaking_kn) if s.breaking_kn > 0 else '未输入'}", "—")
+                     for s in inp.tether_stages if s.count > 0]
+        spec = inp.mooring
+        if spec is not None:
+            rows.append("锚泊工况")
+            rows += [("锚泊风速（离地 10 m）", n(spec.wind.speed(10.0), 1), "m/s"), ("锚泊计算高度", n(spec.height, 1), "m")]
+            if spec.mode == "sphere":
+                rows.append(("锚泊绳对地夹角", n(spec.rope_angle_deg, 0), "°"))
+            rows += [(s.label, f"{s.count} {'个' if s.is_pull else '根'}，"
+                      f"{'额定拉力' if s.is_pull else '破断力'} {force_text(s.breaking_kn) if s.breaking_kn > 0 else '未输入'}", "—")
+                     for s in spec.stages or [] if s.count > 0]
+        return rows
 
     def geometry_table(self):
         shape, geo = self.geo["shape"], self.geo
@@ -627,7 +676,8 @@ class Report:
     def chapter_methods(self):
         self.heading(1, "3  计算方法与模型")
         self.heading(2, "3.1  大气与浮力")
-        self.para("以场地实测气温为基准，按对流层递减率 0.00649 ℃/m 推算任意海拔的环境温度；气压取标准大气，空气密度按理想气体状态方程计算。"
+        self.para("以场地实测气温为基准，按对流层递减率 0.00649 ℃/m 推算任意海拔的环境温度；场地海拔处气压取标准大气，"
+                  "高空气压按实测温度气柱静力平衡（压高公式）推算，空气密度按理想气体状态方程计算。"
                   "气体的毛浮力为同体积空气与气体混合物的重量差。")
         self.equation("ρ_air = P(h) / (R·T)，R = 287 J/(kg·K)", "P(h) 为海拔 h 处的标准大气压，T 为环境热力学温度。")
         self.equation("L = V·(ρ_air − ρ_mix)，ρ_mix = p·ρ_gas + (1 − p)·ρ_air",
@@ -667,7 +717,21 @@ class Report:
         self.equation("N = Δp · R / 2（球）；N_φ = Δp·R₂/2，N_θ = N_φ·(2 − R₂/R₁)（回转椭球）",
                       "薄膜理论：R₁、R₂ 为子午向与平行圆向曲率半径；回转椭球取各点较大的拉力合力。")
         self.equation("n_f = σ_b · η_s / N", "膜材安全系数：σ_b 为膜材抗拉强度（折算到每米宽），η_s 为接缝效率。")
-        self.equation("P = T_peak · K / (n · cosθ)；n_p = P_rated / P", "拉点单点载荷：K 为载荷不均系数，n 为拉点数，θ 为吊带半角。")
+        self.equation("P_i = P_(i−1) · n_(i−1) / (n_i · cosθ)；P = K · P_i；n_p = P_rated / P",
+                      "系留绳组与拉点逐级分配：阵风峰值拉力经 旋转连接器 → 支绳3 → 支绳2 → 支绳1 → 拉点 逐级分叉，"
+                      "连续支绳穿过上级鸡心环对折成 V 形（1 根支绳 = 2 条受力肢，n_i 按受力肢数计），"
+                      "θ 为分叉半角（= V 形两边夹角的一半，默认 30°/2 = 15°），每分叉一级多除一次 cosθ；K 为载荷不均系数（只乘一次）。"
+                      "支绳有效强度 = 破断力 × 强度折减，拉点取额定拉力。")
+        self.equation("锚泊：q_peak = β·½ρV²；D = q_peak·C_D·A；L = 地面满充毛浮力 − 总重 + L_a",
+                      "锚泊工况与系留工况分开校核，作用在锚泊绳组与锚泊拉点上，安全系数要求取生存工况值。"
+                      + ("球体锚泊主绳沿圆周均布、与地面夹角 γ：按只受拉绳系求平衡，迎风侧绳张紧、背风侧绳松弛退出，"
+                         "扫描风向取受力最大的一根；风阻大于 L·cotγ 时按球体压向地面、迎风绳承担全部水平力处理。"
+                         if self.is_sphere else
+                         "飞艇头锥迎风锚泊在锚泊塔上，头锥合力 R = √(D² + L²) 经头锥锚泊绳逐级分配到头锥锚泊拉点；头锥为金属连接件，无浮力，计入重量。"))
+        if not self.is_sphere:
+            self.equation("N_hull = (k₂ − k₁)·sin2α·cos(α/2)·S(x₀) + η·C_dc·A_p·sin²α",
+                          "艇身攻角法向力（Jones–DeLaurier）：第一项为势流（Munk）项，S(x₀) 取 0.75 倍最大截面面积；第二项为横流项。"
+                          "配平攻角产生的气动升力已计入系留缆绳拉力与破断力校核（偏保守）。")
         self.heading(2, "3.7  最大允许风速")
         self.para("保持风速剖面形状不变，对工作风整体缩放，二分搜索满足全部工作风校核（缆绳不拖地、锚点夹角、缆绳/膜材/拉点安全系数、运行超压）的最大风速，"
                   "同时给出离地 10 m 与目标高度两个对应值。")
@@ -722,7 +786,10 @@ class Report:
             ("夜间副气囊最大空气量", n(gas["aux_air_cold"]), "m³"), ("目标高度副气囊空气量", n(gas["aux_air_target"]), "m³"),
             ("升降换气量", n(gas["aux_exchange"]), "m³"), ("换气流量", n(gas["aux_flow_m3_min"]), "m³/min"),
             "浮力",
-            ("场地总浮升力（地面，满容积）", n(gas["field_total_lift_kg"], 1), "kgf"), ("海拔损耗", n(gas["altitude_loss_kg"], 1), "kgf"),
+            ("场地单位体积浮力", n(gas.get("unit_lift_kg_m3"), 3), "kgf/m³"),
+            ("场地总浮升力（地面，满容积）", n(gas["field_total_lift_kg"], 1), "kgf"),
+            ("海拔损耗", n(gas["altitude_loss_kg"], 1), "kgf"),
+            ("气温影响（相对标准大气温）", f"{gas.get('temp_effect_kg', 0.0):+.1f}", "kgf"),
             ("目标高度毛浮力 · 初期", n(gas["lift_start_kg"], 1), "kgf"), ("目标高度毛浮力 · 滞空末期", n(gas["lift_end_kg"], 1), "kgf"),
             ("设计取值（" + ("滞空末期" if inp.stay_days > 0 else "初期") + "）", n(gas["lift_governing_kg"], 1), "kgf")])
         self.para("氦气浮力只取决于氦气质量（质量守恒），目标高度的气压和气温只通过“超容排气”影响浮力。因此毛浮力由场地满充浮力出发，"
@@ -861,6 +928,7 @@ class Report:
                       + (f"，折减后的膜材有效强度 {film['strength'] * 50:.1f} N/5cm。" if film["strength"] is not None else "；未输入膜材强度，未校核安全系数。"))
         ok, text = self.overall()
         self.para(f"校核结论：{text}。", bold=True, color=GREEN if ok else RED)
+        self.result_mooring()
 
     def _check_rows(self, case, sf_cable, sf_film, working):
         mean, film, pull, req, cable = case["mean"], case["film"], case["pull"], self.req, self.cable
@@ -879,9 +947,39 @@ class Report:
             rows.append(("运行超压", f"{film['operating_kpa'] * 1000:.0f} Pa", f"≥ {film['required_kpa'] * 1000:.0f} Pa",
                          "合格" if film["operating_kpa"] + 1e-12 >= film["required_kpa"] else ("不合格" if working else "提示")))
         rows.append(("膜材安全系数", n(film["sf"]), f"≥ {sf_film:g}", verdict_of(film["sf"], sf_film)))
-        rows.append(("拉点单点载荷", force_text(pull["load"]) if pull["load"] is not None else "未设拉点", "—", "—"))
-        rows.append(("拉点安全系数", n(pull["sf"]), f"≥ {sf_film:g}", verdict_of(pull["sf"], sf_film) if pull["load"] is not None else "未校核"))
+        for rope in case.get("ropes", []):
+            if not rope["is_pull"]:
+                rows.append((f"{rope['label']}（{rope['count']} 根）· 单根 {force_text(rope['load'])}", n(rope["sf"]),
+                             f"≥ {rope['required']:g}", verdict_of(rope["sf"], rope["required"]) if rope["sf"] is not None else "未校核"))
+        rows.append(("系留拉点单点载荷", force_text(pull["load"]) if pull["load"] is not None else "未设拉点", "—", "—"))
+        rows.append(("系留拉点安全系数", n(pull["sf"]), f"≥ {sf_film:g}", verdict_of(pull["sf"], sf_film) if pull["load"] is not None else "未校核"))
         return rows
+
+    def result_mooring(self):
+        moor = self.res.get("mooring")
+        if not moor:
+            return
+        self.heading(3, "锚泊工况校核")
+        self.figure("mooring", "锚泊工况受力与最不利绳组示意图", 15.8)
+        rows = [("锚泊风速（计算高度处）", f"{n(moor['speed'], 1)} m/s（离地 10 m {n(moor['speed_10'], 1)} m/s，{beaufort_level(moor['speed_10'])} 级）", "—"),
+                ("阵风峰值风压", f"{moor['pressure_kpa'] * moor['gust'] * 1000:.0f} Pa", "—"),
+                ("地面满充净浮力", force_text(moor["net_lift"]), "—"), ("峰值风阻", force_text(moor["drag"]), "—"),
+                ("气动升力", force_text(moor["aero_lift"]), "—")]
+        if moor["main_tension"] is not None:
+            label = "最不利锚泊主绳拉力" if moor["mode"] == "sphere" else "头锥合力"
+            rows.append((label, force_text(moor["main_tension"]), "—"))
+        if moor["mode"] == "sphere" and moor["taut"] is not None:
+            rows.append(("张紧锚泊主绳 / 最不利风向", f"{moor['taut']}/{moor['main_count']} 根，{moor['direction_deg']:.0f}°", "—"))
+        self.kv_table("锚泊工况受力", rows)
+        checks = [(f"{r['label']}（{r['count']} {'个' if r['is_pull'] else '根'}）· 单{'点' if r['is_pull'] else '根'} {force_text(r['load'])}",
+                   n(r["sf"]), f"≥ {r['required']:g}", verdict_of(r["sf"], r["required"]) if r["sf"] is not None else "未校核")
+                  for r in moor["stages"]]
+        if checks:
+            self.table("锚泊绳组与锚泊拉点校核", ["校核项", "安全系数", "要求值", "判定"], checks, [7.6, 2.8, 3.0, 2.6], ["l", "c", "c", "c"])
+        for text in moor["failures"]:
+            self.para("不合格（锚泊）：" + text, indent=False, size=11, color=RED)
+        for text in moor["warnings"]:
+            self.para("注意（锚泊）：" + text, indent=False, size=11, color=ORANGE)
 
     def result_max_wind(self):
         self.heading(2, "4.8  最大允许风速")
@@ -954,11 +1052,14 @@ class Report:
     def suggestions(self, ok):
         advice = []
         failures = list(self.work["failures"]) + [f"生存风：{t}" for t in self.surv["failures"]] + list(self.gas["alarms"])
+        failures += list((self.res.get("mooring") or {}).get("failures", []))
         keyed = [("超重", "减轻重量（客户负载、附件设备、膜材克重）或增大囊体容积；也可降低目标高度。"),
                  ("拖地", "增加静净浮力：增大囊体容积、减轻重量、提高氦气纯度，或降低目标高度与工作风速要求。"),
-                 ("缆绳安全系数", "选用更高破断力的缆绳，或减小缆绳直径以降低横流风阻；必要时降低工作/生存风速要求。"),
+                 ("主系留缆安全系数", "选用更高破断力的主系留缆，或减小主系留缆直径以降低横流风阻；必要时降低工作/生存风速要求。"),
                  ("膜材安全系数", "选用更高强度的膜材、提高接缝效率，或在满足超压要求的前提下降低运行超压。"),
-                 ("拉点安全系数", "增加拉点数量、提高单点额定拉力、减小吊带半角或降低载荷不均系数。"),
+                 ("拉点安全系数", "增加拉点数量、提高单点额定拉力、减小 V 形夹角或降低载荷不均系数。"),
+                 ("支绳", "选用更高破断力的支绳、增加该级支绳根数，或减小 V 形夹角。"),
+                 ("锚泊工况", "加强锚泊绳组与锚泊拉点（提高破断力/额定拉力、增加数量），或降低锚泊设计风速、减小地面浮力。"),
                  ("超压", "提高内部恒定压强（副气囊风机能力），或降低风速要求。"),
                  ("锚点夹角", "增加净浮力或降低风阻（减小迎风面积、优化外形），以抬高缆绳底部离地角。"),
                  ("充盈度", "降低充盈度、增大副气囊比例，或降低目标高度、减小昼夜温差与日照过热。")]
@@ -1009,11 +1110,11 @@ class Report:
             [3.0, 10.0, 3.0], ["c", "l", "c"])
 
 
-def _borders_paragraph(paragraph):
+def _borders_paragraph(paragraph, color="999999", sz="6", space="1"):
     properties = paragraph._p.get_or_add_pPr()
     border = OxmlElement("w:pBdr")
     bottom = OxmlElement("w:bottom")
-    for key, value in (("val", "single"), ("sz", "6"), ("space", "1"), ("color", "999999")):
+    for key, value in (("val", "single"), ("sz", sz), ("space", space), ("color", color)):
         bottom.set(qn(f"w:{key}"), value)
     border.append(bottom)
     properties.insert_element_before(

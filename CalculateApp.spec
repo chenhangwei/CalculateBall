@@ -6,14 +6,14 @@ db_datas = [
     ('Cable.db', '.'),
     ('Film.db', '.'),
     ('Tube.db', '.'),
-] + collect_data_files('docx')  # python-docx 的默认模板
+] + collect_data_files('docx') + collect_data_files('pptx')  # python-docx / python-pptx 默认模板
 
 a = Analysis(
     ['CalculateApp.py'],
     pathex=[],
     binaries=[],
     datas=db_datas,
-    hiddenimports=[],
+    hiddenimports=['report_docx', 'report_pptx', 'aerostat_sizing', 'sizing_dialog', 'PIL.GifImagePlugin', 'xlsxwriter'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

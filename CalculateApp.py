@@ -1,4 +1,4 @@
-﻿#region 导入必要的包
+#region 导入必要的包
 """
 CalculateApp - 系留浮空器（球形气球 / 流线形飞艇）设计计算软件
 
@@ -10,9 +10,10 @@ CalculateApp - 系留浮空器（球形气球 / 流线形飞艇）设计计算�
 from Sphere import Sphere
 from Airship import Airship
 from calc_controller import (
-    AirShipAuxRatioManualEdit, AirShipCalculate, AirShipCalculateRealTime, ResetAirShipAuxRatioMode,
-    ResetSphereAuxRatioMode, SphereAuxRatioManualEdit, SphereCalculate, SphereCalculateRealTime, bind as bind_calculator,
-    drag_report,
+    AirShipAuxRatioManualEdit, AirShipCalculate, AirShipCalculateRealTime, AirShipSizeEditingFinished,
+    AirShipSizeManualEdit, ResetAirShipAuxRatioMode, ResetSphereAuxRatioMode, SphereAuxRatioManualEdit,
+    SphereCalculate, SphereCalculateRealTime, SphereSizeEditingFinished, SphereSizeManualEdit,
+    apply_recommended_size, bind as bind_calculator, drag_report,
 )
 from ui_layout import build_page, update_wind_mode_rows
 import calc_controller
@@ -134,6 +135,14 @@ QLineEdit:read-only {
     background-color: #e9ecef;
     color: #6c757d;
     border: 1px solid #dee2e6;
+}
+QLineEdit:disabled {
+    background-color: #e9ecef;
+    color: #9aa0a6;
+    border: 1px solid #dee2e6;
+}
+QLabel:disabled {
+    color: #9aa0a6;
 }
 QTextEdit[objectName$="ConclusionLineEdit"] {
     background-color: #e9ecef;
@@ -460,6 +469,14 @@ QLineEdit:read-only {
     background-color: #1e1e1e;
     color: #90a4ae;
     border: 1px solid #3a3a3a;
+}
+QLineEdit:disabled {
+    background-color: #1e1e1e;
+    color: #6c757d;
+    border: 1px solid #333333;
+}
+QLabel:disabled {
+    color: #6c757d;
 }
 QTextEdit[objectName$="ConclusionLineEdit"] {
     background-color: #1e1e1e;
@@ -1469,7 +1486,11 @@ def SphereSelectFilmFromDb():
             row = dialog.get_selected_row()
             text = _safe_get_value(row, 4)
             if text is not None:
-                ui.SphereFilmUnitWeightLineEdit.setText(text)
+                try:
+                    if float(text) > 0:
+                        ui.SphereFilmUnitWeightLineEdit.setText(text)
+                except ValueError:
+                    pass
             _apply_helium_permeability(row, ui.SphereHeliumLeakageRateLineEdit)
             _apply_film_strength(row, "Sphere")
     except Exception as e:
@@ -1548,7 +1569,11 @@ def AirShipSelectFilmFromDb():
             row = dialog.get_selected_row()
             text = _safe_get_value(row, 4)
             if text is not None:
-                ui.AirShipFilmUnitWeightLineEdit.setText(text)
+                try:
+                    if float(text) > 0:
+                        ui.AirShipFilmUnitWeightLineEdit.setText(text)
+                except ValueError:
+                    pass
             _apply_helium_permeability(row, ui.AirShipHeliumLeakageRateLineEdit)
             _apply_film_strength(row, "AirShip")
     except Exception as e:
@@ -1571,8 +1596,8 @@ def AirShipSelectAuxFilmFromDb():
         logging.error(e)
 
 
-def SphereSelectWindFromDb():
-    """气球页面：从风速数据库选择工作风速。"""
+def _select_wind_into(target_edit):
+    """从风速数据库选择风速（速度列 m/s）并填入目标输入框。"""
     try:
         headers = ['编号','等级','名称','速度(m/s)','压强(Kg/㎡)']
         dialog = SimpleTableSelectDialog()
@@ -1581,26 +1606,20 @@ def SphereSelectWindFromDb():
         if dialog.exec_() == QDialog.Accepted:
             row = dialog.get_selected_row()
             text = _safe_get_value(row, 3)
-            if text is not None:
-                ui.SphereWindPressureLineEdit.setText(text)
+            if text is not None and target_edit is not None:
+                target_edit.setText(text)
     except Exception as e:
         logging.error(e)
+
+
+def SphereSelectWindFromDb():
+    """气球页面：从风速数据库选择工作风速。"""
+    _select_wind_into(getattr(ui, "SphereWindPressureLineEdit", None))
 
 
 def AirShipSelectWindFromDb():
     """飞艇页面：从风速数据库选择工作风速。"""
-    try:
-        headers = ['编号','等级','名称','速度(m/s)','压强(Kg/㎡)']
-        dialog = SimpleTableSelectDialog()
-        model = manageWind.selectAllWind('WindTable', headers)
-        dialog.tableView.setModel(model)
-        if dialog.exec_() == QDialog.Accepted:
-            row = dialog.get_selected_row()
-            text = _safe_get_value(row, 3)
-            if text is not None:
-                ui.AirShipWindPressureLineEdit.setText(text)
-    except Exception as e:
-        logging.error(e)
+    _select_wind_into(getattr(ui, "AirShipWindPressureLineEdit", None))
 
 
 def SphereSelectCableFromDb():
@@ -1683,22 +1702,31 @@ def ApplyFilmToAirShip():
         logging.error(e)
 
 
+def _apply_query_cable(prefix):
+    """管理页缆绳查询结果 -> 同步主系留缆米重、直径、破断力。"""
+    unit_weight = _safe_get_value([ui.QueryCableUnitWeightLineEdit.text()], 0)
+    if unit_weight is not None:
+        getattr(ui, f"{prefix}CableUnitWeightLineEdit").setText(unit_weight)
+    diameter = _safe_get_value([ui.QueryCableDiameterComboBox.currentText()], 0)
+    if diameter is not None:
+        getattr(ui, f"{prefix}CableDiameterLineEdit").setText(diameter)
+    breaking = _safe_get_value([ui.QueryCableBreakingForceLineEdit.text()], 0)
+    if breaking is not None:
+        getattr(ui, f"{prefix}CableBreakingForceLineEdit").setText(breaking)
+
+
 def ApplyCableToSphere():
-    """管理页缆绳 -> 气球页面缆绳米重。"""
+    """管理页缆绳 -> 气球页面主缆米重、直径、破断力。"""
     try:
-        text = _safe_get_value([ui.QueryCableUnitWeightLineEdit.text()], 0)
-        if text is not None:
-            ui.SphereCableUnitWeightLineEdit.setText(text)
+        _apply_query_cable("Sphere")
     except Exception as e:
         logging.error(e)
 
 
 def ApplyCableToAirShip():
-    """管理页缆绳 -> 飞艇页面缆绳米重。"""
+    """管理页缆绳 -> 飞艇页面主缆米重、直径、破断力。"""
     try:
-        text = _safe_get_value([ui.QueryCableUnitWeightLineEdit.text()], 0)
-        if text is not None:
-            ui.AirShipCableUnitWeightLineEdit.setText(text)
+        _apply_query_cable("AirShip")
     except Exception as e:
         logging.error(e)
 
@@ -2368,7 +2396,8 @@ if __name__ == "__main__":
                 _edit.setMinimumWidth(76)
     # 拉点/绳组克重输入框带有“…”按钮，需更宽
     for _prefix in ("Sphere", "AirShip"):
-        for _name in ("PullPoint", "MoorRope1", "MoorRope2", "MoorRope3", "MoorMainRope",
+        for _name in ("PullPoint", "MoorPullPoint", "NosePullPoint", "NoseRope",
+                      "MoorRope1", "MoorRope2", "MoorRope3", "MoorMainRope",
                       "TetherRope1", "TetherRope2", "TetherRope3"):
             _edit = getattr(ui, f"{_prefix}{_name}WeightLineEdit", None)
             if _edit is not None:
@@ -2383,32 +2412,38 @@ if __name__ == "__main__":
     theme_timer.timeout.connect(check_auto_theme_update)
     theme_timer.start(3600000)  # 3600000ms = 1小时
 
-    # 为输入框添加内嵌"..."按钮
-    def add_select_action(line_edit, click_handler, tooltip):
+    # 为输入框添加内嵌按钮（默认“…”或指定短文字如“初选”）
+    def add_select_action(line_edit, click_handler, tooltip, text="…"):
         """为LineEdit添加右侧内嵌按钮"""
-        # 创建工具按钮
         button = QToolButton(line_edit)
-        button.setText("…")  # 使用Unicode省略号
+        button.setText(text)
         button.setToolTip(tooltip)
         button.setCursor(Qt.PointingHandCursor)
-        button.setStyleSheet("""
-            QToolButton {
+        wide = len(text) > 1
+        font_px = 11 if wide else 14
+        btn_w = 34 if wide else 18
+        button.setStyleSheet(f"""
+            QToolButton {{
                 border: none;
                 background: transparent;
-                font-size: 14px;
+                font-size: {font_px}px;
                 font-weight: bold;
-                padding: 0px 3px;
-            }
-            QToolButton:hover {
-                background-color: rgba(66, 165, 245, 0.1);
-                border-radius: 2px;
-            }
+                padding: 0px 2px;
+            }}
+            QToolButton:hover {{
+                background-color: rgba(66, 165, 245, 0.18);
+                border-radius: 3px;
+            }}
+            QToolButton:disabled {{
+                color: #9aa0a6;
+                background: transparent;
+            }}
         """)
         button.clicked.connect(click_handler)
-        button.setFixedSize(QSize(18, 18))
-        
+        button.setFixedSize(QSize(btn_w, 18))
+
         # 调整输入框内边距以留出按钮空间
-        line_edit.setTextMargins(0, 0, 22, 0)
+        line_edit.setTextMargins(0, 0, btn_w + 4, 0)
         
         # 将按钮定位到输入框右侧
         def update_button_position():
@@ -2426,19 +2461,31 @@ if __name__ == "__main__":
         update_button_position()
     
     # 创建缆绳选择回调函数的工厂
-    def make_cable_select_handler(target_line_edit):
-        """为指定的输入框创建缆绳选择回调函数"""
+    def make_cable_select_handler(weight_edit, break_edit=None, dia_edit=None):
+        """从缆绳库选型，同时把米重、直径（mm）与破断力（kgf）填入对应的输入框。"""
+        if weight_edit is not None and weight_edit.objectName().endswith("WeightLineEdit"):
+            if break_edit is None:
+                break_edit = getattr(ui, weight_edit.objectName().replace("WeightLineEdit", "BreakLineEdit"), None)
+            if dia_edit is None:
+                dia_edit = getattr(ui, weight_edit.objectName().replace("WeightLineEdit", "DiaLineEdit"), None)
+
         def handler():
             try:
-                headers = ['编号','缆绳材质','缆绳直径(mm)','米重(Kg/m)','破断力(kgf)']
+                headers = ['编号', '缆绳材质', '缆绳直径(mm)', '米重(Kg/m)', '破断力(kgf)']
                 dialog = SimpleTableSelectDialog()
                 model = manageCable.selectAllCable('CableTable', headers)
                 dialog.tableView.setModel(model)
                 if dialog.exec_() == QDialog.Accepted:
                     row = dialog.get_selected_row()
+                    dia = _safe_get_value(row, 2)
+                    if dia is not None and dia_edit is not None:
+                        dia_edit.setText(dia)
                     text = _safe_get_value(row, 3)
-                    if text is not None:
-                        target_line_edit.setText(text)
+                    if text is not None and weight_edit is not None:
+                        weight_edit.setText(text)
+                    breaking = _safe_get_value(row, 4)
+                    if breaking is not None and break_edit is not None:
+                        break_edit.setText(breaking)
             except Exception as e:
                 logging.error(e)
         return handler
@@ -2450,27 +2497,34 @@ if __name__ == "__main__":
         add_select_action(ui.SphereAuxiliaryFilmUnitWeightLineEdit, SphereSelectAuxFilmFromDb, "从膜材数据库选择副气囊克重")
     if hasattr(ui, "SphereWindPressureLineEdit"):
         add_select_action(ui.SphereWindPressureLineEdit, SphereSelectWindFromDb, "从风速数据库选择工作风速")
+    if hasattr(ui, "SphereSurvivalWindLineEdit"):
+        add_select_action(ui.SphereSurvivalWindLineEdit, lambda: _select_wind_into(ui.SphereSurvivalWindLineEdit), "从风速数据库选择生存风速")
+    if hasattr(ui, "SphereMoorWindLineEdit"):
+        add_select_action(ui.SphereMoorWindLineEdit, lambda: _select_wind_into(ui.SphereMoorWindLineEdit), "从风速数据库选择锚泊风速")
     if hasattr(ui, "SphereCableUnitWeightLineEdit"):
         add_select_action(ui.SphereCableUnitWeightLineEdit, SphereSelectCableFromDb, "从缆绳数据库选择（同步米重、直径、破断力）")
     
+    add_select_action(ui.SphereDiameterLineEdit, lambda: apply_recommended_size("Sphere"),
+                      "按当前客户负载、高度、气温与风速智能初选气球直径", "初选")
+    add_select_action(ui.AirShipLengthLineEdit, lambda: apply_recommended_size("AirShip"),
+                      "按当前客户负载、高度、气温与风速智能初选飞艇长度", "初选")
     add_select_action(ui.SphereDragCoefficientLineEdit, lambda: open_drag_dialog("Sphere"), "风阻系数选型模型（依据与曲线）")
     add_select_action(ui.AirShipDragCoefficientLineEdit, lambda: open_drag_dialog("AirShip"), "风阻系数选型模型（依据与曲线）")
 
-    # 气球页面新增缆绳内嵌按钮
-    if hasattr(ui, "SphereMoorRope1WeightLineEdit"):
-        add_select_action(ui.SphereMoorRope1WeightLineEdit, make_cable_select_handler(ui.SphereMoorRope1WeightLineEdit), "从缆绳数据库选择锚泊支绳1克重")
-    if hasattr(ui, "SphereMoorRope2WeightLineEdit"):
-        add_select_action(ui.SphereMoorRope2WeightLineEdit, make_cable_select_handler(ui.SphereMoorRope2WeightLineEdit), "从缆绳数据库选择锚泊支绳2克重")
-    if hasattr(ui, "SphereMoorRope3WeightLineEdit"):
-        add_select_action(ui.SphereMoorRope3WeightLineEdit, make_cable_select_handler(ui.SphereMoorRope3WeightLineEdit), "从缆绳数据库选择锚泊支绳3克重")
-    if hasattr(ui, "SphereMoorMainRopeWeightLineEdit"):
-        add_select_action(ui.SphereMoorMainRopeWeightLineEdit, make_cable_select_handler(ui.SphereMoorMainRopeWeightLineEdit), "从缆绳数据库选择锚泊主绳克重")
-    if hasattr(ui, "SphereTetherRope1WeightLineEdit"):
-        add_select_action(ui.SphereTetherRope1WeightLineEdit, make_cable_select_handler(ui.SphereTetherRope1WeightLineEdit), "从缆绳数据库选择系留支绳1克重")
-    if hasattr(ui, "SphereTetherRope2WeightLineEdit"):
-        add_select_action(ui.SphereTetherRope2WeightLineEdit, make_cable_select_handler(ui.SphereTetherRope2WeightLineEdit), "从缆绳数据库选择系留支绳2克重")
-    if hasattr(ui, "SphereTetherRope3WeightLineEdit"):
-        add_select_action(ui.SphereTetherRope3WeightLineEdit, make_cable_select_handler(ui.SphereTetherRope3WeightLineEdit), "从缆绳数据库选择系留支绳3克重")
+    # 气球与飞艇页面绳组内嵌选型按钮（仅米重框提供“…”选型，自动同步米重与破断力）
+    _rope_select_labels = (
+        ("MoorRope1", "锚泊支绳1"), ("MoorRope2", "锚泊支绳2"), ("MoorRope3", "锚泊支绳3"), ("MoorMainRope", "锚泊主绳"),
+        ("TetherRope1", "系留支绳1"), ("TetherRope2", "系留支绳2"), ("TetherRope3", "系留支绳3"),
+        ("NoseRope", "头锥拉绳"),
+    )
+    for _prefix in ("Sphere", "AirShip"):
+        for _rope, _rlabel in _rope_select_labels:
+            _w_edit = getattr(ui, f"{_prefix}{_rope}WeightLineEdit", None)
+            _b_edit = getattr(ui, f"{_prefix}{_rope}BreakLineEdit", None)
+            _d_edit = getattr(ui, f"{_prefix}{_rope}DiaLineEdit", None)
+            if _w_edit is not None:
+                add_select_action(_w_edit, make_cable_select_handler(_w_edit, _b_edit, _d_edit),
+                                  f"从缆绳数据库选择{_rlabel}（同步米重、直径与破断力）")
     
     # 帆配置内嵌按钮
     if hasattr(ui, "PocketSailMaterialLineEdit"):
@@ -2487,24 +2541,12 @@ if __name__ == "__main__":
         add_select_action(ui.AirShipAuxiliaryFilmUnitWeightLineEdit, AirShipSelectAuxFilmFromDb, "从膜材数据库选择副气囊克重")
     if hasattr(ui, "AirShipWindPressureLineEdit"):
         add_select_action(ui.AirShipWindPressureLineEdit, AirShipSelectWindFromDb, "从风速数据库选择工作风速")
+    if hasattr(ui, "AirShipSurvivalWindLineEdit"):
+        add_select_action(ui.AirShipSurvivalWindLineEdit, lambda: _select_wind_into(ui.AirShipSurvivalWindLineEdit), "从风速数据库选择生存风速")
+    if hasattr(ui, "AirShipMoorWindLineEdit"):
+        add_select_action(ui.AirShipMoorWindLineEdit, lambda: _select_wind_into(ui.AirShipMoorWindLineEdit), "从风速数据库选择锚泊风速")
     if hasattr(ui, "AirShipCableUnitWeightLineEdit"):
         add_select_action(ui.AirShipCableUnitWeightLineEdit, AirShipSelectCableFromDb, "从缆绳数据库选择（同步米重、直径、破断力）")
-    
-    # 飞艇页面新增缆绳内嵌按钮
-    if hasattr(ui, "AirShipMoorRope1WeightLineEdit"):
-        add_select_action(ui.AirShipMoorRope1WeightLineEdit, make_cable_select_handler(ui.AirShipMoorRope1WeightLineEdit), "从缆绳数据库选择锚泊支绳1克重")
-    if hasattr(ui, "AirShipMoorRope2WeightLineEdit"):
-        add_select_action(ui.AirShipMoorRope2WeightLineEdit, make_cable_select_handler(ui.AirShipMoorRope2WeightLineEdit), "从缆绳数据库选择锚泊支绳2克重")
-    if hasattr(ui, "AirShipMoorRope3WeightLineEdit"):
-        add_select_action(ui.AirShipMoorRope3WeightLineEdit, make_cable_select_handler(ui.AirShipMoorRope3WeightLineEdit), "从缆绳数据库选择锚泊支绳3克重")
-    if hasattr(ui, "AirShipMoorMainRopeWeightLineEdit"):
-        add_select_action(ui.AirShipMoorMainRopeWeightLineEdit, make_cable_select_handler(ui.AirShipMoorMainRopeWeightLineEdit), "从缆绳数据库选择锚泊主绳克重")
-    if hasattr(ui, "AirShipTetherRope1WeightLineEdit"):
-        add_select_action(ui.AirShipTetherRope1WeightLineEdit, make_cable_select_handler(ui.AirShipTetherRope1WeightLineEdit), "从缆绳数据库选择系留支绳1克重")
-    if hasattr(ui, "AirShipTetherRope2WeightLineEdit"):
-        add_select_action(ui.AirShipTetherRope2WeightLineEdit, make_cable_select_handler(ui.AirShipTetherRope2WeightLineEdit), "从缆绳数据库选择系留支绳2克重")
-    if hasattr(ui, "AirShipTetherRope3WeightLineEdit"):
-        add_select_action(ui.AirShipTetherRope3WeightLineEdit, make_cable_select_handler(ui.AirShipTetherRope3WeightLineEdit), "从缆绳数据库选择系留支绳3克重")
 
     # 隐藏原有的按钮（如果存在）
     if hasattr(ui, "SphereFilmSelectButton"):
@@ -2652,7 +2694,10 @@ if __name__ == "__main__":
     if hasattr(ui, "SpherePullPointWeightLineEdit"):
         ui.SpherePullPointWeightLineEdit.setText("0.1")  # 拉点克重默认0.1Kg
     if hasattr(ui, "SpherePullPointLineEdit"):
-        ui.SpherePullPointLineEdit.setText("16")  # 拉点数量默认16个
+        ui.SpherePullPointLineEdit.setText("64")  # 系留拉点数量默认64个（= 2 × 系留支绳1 32 根）
+    if hasattr(ui, "SphereMoorPullPointLineEdit"):
+        ui.SphereMoorPullPointLineEdit.setText("64")  # 锚泊拉点数量默认64个（= 2 × 锚泊支绳1 32 根）
+        ui.SphereMoorPullPointWeightLineEdit.setText("0.1")
     # 锚泊支绳1
     if hasattr(ui, "SphereMoorRope1WeightLineEdit"):
         ui.SphereMoorRope1WeightLineEdit.setText("0.005")  # 支绳1克重默认0.005
@@ -2707,7 +2752,17 @@ if __name__ == "__main__":
     if hasattr(ui, "AirShipPullPointWeightLineEdit"):
         ui.AirShipPullPointWeightLineEdit.setText("0.1")  # 拉点克重默认0.1Kg
     if hasattr(ui, "AirShipPullPointLineEdit"):
-        ui.AirShipPullPointLineEdit.setText("16")  # 拉点数量默认16个
+        ui.AirShipPullPointLineEdit.setText("64")  # 系留拉点数量默认64个（= 2 × 系留支绳1 32 根）
+    if hasattr(ui, "AirShipMoorPullPointLineEdit"):
+        ui.AirShipMoorPullPointLineEdit.setText("64")  # 锚泊拉点数量默认64个（= 2 × 锚泊支绳1 32 根）
+        ui.AirShipMoorPullPointWeightLineEdit.setText("0.1")
+    if hasattr(ui, "AirShipNosePullPointLineEdit"):
+        ui.AirShipNosePullPointLineEdit.setText("8")  # 头锥拉点数量默认8个（可输入）
+        ui.AirShipNosePullPointWeightLineEdit.setText("0.1")
+    if hasattr(ui, "AirShipNoseRopeCountLineEdit"):
+        ui.AirShipNoseRopeWeightLineEdit.setText("0.01")
+        ui.AirShipNoseRopeLengthLineEdit.setText("2")
+        ui.AirShipNoseRopeCountLineEdit.setText("8")  # 头锥拉绳数量默认8根（对应8个头锥拉点）
     # 锚泊支绳1
     if hasattr(ui, "AirShipMoorRope1WeightLineEdit"):
         ui.AirShipMoorRope1WeightLineEdit.setText("0.005")  # 支绳1克重默认0.005
@@ -2758,6 +2813,101 @@ if __name__ == "__main__":
     if hasattr(ui, "AirShipTetherRope3CountLineEdit"):
         ui.AirShipTetherRope3CountLineEdit.setText("8")  # 支绳3数量默认8
 
+    # 拉点与绳组默认勾选启用（勾选 = 计重并参与载荷校核；取消勾选 = 不使用该级绳，自动跳过）
+    for _prefix in ("Sphere", "AirShip"):
+        for _name in ("PullPoint", "TetherRope1", "TetherRope2", "TetherRope3",
+                      "MoorPullPoint", "MoorRope1", "MoorRope2", "MoorRope3", "MoorMainRope",
+                      "NosePullPoint", "NoseRope"):
+            _cb = getattr(ui, f"checkBox_{_prefix}{_name}Enable", None)
+            if _cb is not None:
+                _cb.setChecked(True)
+
+    # 所有带勾选框的行：仅勾选后允许编辑，未勾选时整行（含关联的规格/额定拉力行）置灰禁用
+    def bind_checkbox_row_states():
+        def find_row_layout(layout, target):
+            if layout is None or target is None:
+                return None
+            for i in range(layout.count()):
+                item = layout.itemAt(i)
+                if item is None:
+                    continue
+                if item.widget() is target:
+                    return layout
+                sub = item.layout()
+                if sub is not None:
+                    res = find_row_layout(sub, target)
+                    if res is not None:
+                        return res
+                w = item.widget()
+                if w is not None:
+                    inner = w.widget() if hasattr(w, "widget") and callable(w.widget) else None
+                    if inner is not None and inner.layout() is not None:
+                        res = find_row_layout(inner.layout(), target)
+                        if res is not None:
+                            return res
+                    if w.layout() is not None:
+                        res = find_row_layout(w.layout(), target)
+                        if res is not None:
+                            return res
+            return None
+
+        def bind_one(page_layout, checkbox, companion_widgets=()):
+            if checkbox is None:
+                return
+            targets = []
+            row_layout = find_row_layout(page_layout, checkbox)
+            if row_layout is not None:
+                for i in range(row_layout.count()):
+                    w = row_layout.itemAt(i).widget()
+                    if w is not None and w is not checkbox:
+                        targets.append(w)
+            for companion in companion_widgets:
+                comp_layout = find_row_layout(page_layout, companion)
+                if comp_layout is not None:
+                    for i in range(comp_layout.count()):
+                        w = comp_layout.itemAt(i).widget()
+                        if w is not None and w is not checkbox and w not in targets:
+                            targets.append(w)
+            for w in targets:
+                if isinstance(w, QLineEdit):
+                    ss = w.styleSheet() or ""
+                    if "background-color: rgb(83, 209, 255)" in ss and ":enabled" not in ss:
+                        w.setStyleSheet("QLineEdit:enabled { background-color: rgb(83, 209, 255); }")
+
+            def sync(checked, widgets=targets):
+                enabled = bool(checked)
+                for w in widgets:
+                    w.setEnabled(enabled)
+
+            checkbox.toggled.connect(sync)
+            sync(checkbox.isChecked())
+
+        all_equip = ["NetBag", "RotateConnector", "ForceSensor", "Platform", "AirFan", "SafetyValve",
+                     "EscapeValve", "PowerBoard", "WindMeter", "ControlBox", "InflationPort",
+                     "ObservationWindow", "Transformer", "NoseCone"]
+        pull_companions = {
+            "PullPoint": "PullRatingLineEdit",
+            "MoorPullPoint": "MoorPullRatingLineEdit",
+            "NosePullPoint": "NosePullRatingLineEdit",
+        }
+        all_ropes = ("TetherRope1", "TetherRope2", "TetherRope3",
+                     "MoorRope1", "MoorRope2", "MoorRope3", "MoorMainRope", "NoseRope")
+
+        for _prefix, _page in (("Sphere", ui.SpherePage), ("AirShip", ui.AirshipPage)):
+            page_layout = _page.layout()
+            for _eq in all_equip:
+                bind_one(page_layout, getattr(ui, f"{_prefix}{_eq}CheckBox", None))
+            for _pull, _rating in pull_companions.items():
+                comp = getattr(ui, f"{_prefix}{_rating}", None)
+                bind_one(page_layout, getattr(ui, f"checkBox_{_prefix}{_pull}Enable", None),
+                         (comp,) if comp is not None else ())
+            for _rope in all_ropes:
+                comp = getattr(ui, f"{_prefix}{_rope}BreakLineEdit", None)
+                bind_one(page_layout, getattr(ui, f"checkBox_{_prefix}{_rope}Enable", None),
+                         (comp,) if comp is not None else ())
+
+    bind_checkbox_row_states()
+
 #endregion
     
     # 实时计算事件绑定
@@ -2777,10 +2927,11 @@ if __name__ == "__main__":
         if widget is not None and not widget.property("autoBound"):
             getattr(widget, signal_name).connect(slot)
 
-    for prefix, recalc, reset_aux, manual_aux, shape_inputs in (
-        ("Sphere", SphereCalculateRealTime, ResetSphereAuxRatioMode, SphereAuxRatioManualEdit, ["Diameter", "Ratio"]),
+    for prefix, recalc, reset_aux, manual_aux, manual_size, finish_size, shape_inputs in (
+        ("Sphere", SphereCalculateRealTime, ResetSphereAuxRatioMode, SphereAuxRatioManualEdit,
+         SphereSizeManualEdit, SphereSizeEditingFinished, ["Diameter", "Ratio"]),
         ("AirShip", AirShipCalculateRealTime, ResetAirShipAuxRatioMode, AirShipAuxRatioManualEdit,
-         ["Length", "DLRatio", "CenterRatio"]),
+         AirShipSizeManualEdit, AirShipSizeEditingFinished, ["Length", "DLRatio", "CenterRatio"]),
     ):
         rope_inputs = [f"{rope}{part}" for rope in rope_names for part in ("Weight", "Length", "Count")]
         for name in shape_inputs + common_inputs + equipment_names + rope_inputs:
@@ -2789,11 +2940,15 @@ if __name__ == "__main__":
             getattr(ui, f"checkBox_{prefix}{name}Enable").stateChanged.connect(recalc)
         for name in ("DivideNumber", "SewWidth", "GasType"):
             connect_once(getattr(ui, f"{prefix}{name}ComboBox"), "currentTextChanged", recalc)
-        for name in shape_inputs[:1] + aux_reset_inputs:
+        for name in aux_reset_inputs:
             widget = getattr(ui, f"{prefix}{name}LineEdit", None)
             if widget is not None:
                 widget.textChanged.connect(reset_aux)
         getattr(ui, f"{prefix}AuxiliaryAirbagRatioLineEdit").textChanged.connect(manual_aux)
+        size_widget = getattr(ui, f"{prefix}{shape_inputs[0]}LineEdit", None)
+        if size_widget is not None:
+            size_widget.textChanged.connect(manual_size)
+            size_widget.editingFinished.connect(finish_size)
 
     for name in ("PocketSailAreaRatio", "PocketSailMaterial", "PocketSailLiftCoeff", "WingSailAreaRatio",
                  "WingSailMaterial", "WingSailRodLength", "WingSailRodUnitWeight", "WingSailLiftCoeff"):
@@ -2843,6 +2998,8 @@ if __name__ == "__main__":
     # 初始化时也执行一次，确保初始状态正确
     # on_tab_changed(ui.tabWidget.currentIndex())
 
+    SphereCalculate()
+    AirShipCalculate()
     SphereDivideNumberCalculate()
     AirShipDivideNumberCalculate()
 

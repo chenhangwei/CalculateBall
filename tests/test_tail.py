@@ -73,11 +73,15 @@ class AeroTests(unittest.TestCase):
         self.assertAlmostEqual(result["drag_extra_area"],
                                axial * (math.cos(alpha) - 1.0) + result["normal_area"] * math.sin(alpha), places=9)
 
-    def test_fins_dominate_at_small_angle_and_hull_crossflow_grows_quadratically(self):
+    def test_fins_dominate_at_small_angle_and_hull_terms_scale_correctly(self):
         small = design(aoa_deg=4.0)
-        self.assertGreater(small["fin_normal_area"], 5.0 * small["hull_normal_area"])
+        self.assertGreater(small["fin_normal_area"], small["hull_normal_area"])
+        self.assertGreater(small["hull_potential_area"], 0.0)
+        self.assertAlmostEqual(small["hull_normal_area"], small["hull_potential_area"] + small["hull_crossflow_area"], places=9)
         double = design(aoa_deg=8.0)
-        self.assertAlmostEqual(double["hull_normal_area"] / small["hull_normal_area"], 4.0, delta=0.15)
+        # 横流项 ∝ sin²α（约 4 倍），势流项 ∝ sin2α·cos(α/2)（约 2 倍）
+        self.assertAlmostEqual(double["hull_crossflow_area"] / small["hull_crossflow_area"], 4.0, delta=0.15)
+        self.assertAlmostEqual(double["hull_potential_area"] / small["hull_potential_area"], 2.0, delta=0.1)
 
     def test_bigger_fins_give_more_lift_and_drag(self):
         small, big = design(tail_wetted_area=100.0), design(tail_wetted_area=300.0)

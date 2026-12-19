@@ -109,6 +109,36 @@ class WindFieldTests(unittest.TestCase):
         self.assertAlmostEqual(auto.gust(100), aw.gust_factor(100, B), places=9)
         self.assertAlmostEqual(fixed.peak_pressure(100), 1.5 * fixed.pressure(100), places=12)
 
+    def test_upper_shear_increases_wind_above_gradient_height(self):
+        p0 = aw.WindProfile(aw.MODE_REF10, B, 1000, speed=10.0, upper_shear=0.0)
+        p1 = aw.WindProfile(aw.MODE_REF10, B, 1000, speed=10.0, upper_shear=4.0)
+        self.assertAlmostEqual(p1.speed(350), p0.speed(350), places=9)
+        self.assertAlmostEqual(p1.speed(1350) - p0.speed(1350), 4.0, places=9)
+        self.assertAlmostEqual(p1.scaled(1.5).speed(1350), 1.5 * p1.speed(1350), places=9)
+
+        pt = aw.WindProfile(aw.MODE_TARGET, B, 1000, speed=22.0, upper_shear=4.0)
+        self.assertAlmostEqual(pt.speed(1000), 22.0, places=9)
+        self.assertAlmostEqual(pt.speed(350), 22.0 - 4.0 * 0.65, places=9)
+        self.assertLess(pt.speed(10), pt.speed(350))
+
+    def test_high_altitude_ref10_emits_warning_when_no_upper_shear(self):
+        from test_model import sphere_inputs
+        from aerostat_model import analyze
+        inp = sphere_inputs(target_height=1000.0, work_wind=aw.WindProfile(aw.MODE_REF10, B, 1000.0, speed=10.0))
+        res = analyze(inp)
+        self.assertTrue(any("高空风切变" in w for w in res["work"]["warnings"]))
+        inp2 = sphere_inputs(target_height=1000.0, work_wind=aw.WindProfile(aw.MODE_REF10, B, 1000.0, speed=10.0, upper_shear=4.0))
+        res2 = analyze(inp2)
+        self.assertFalse(any("高空风切变" in w for w in res2["work"]["warnings"]))
+
+    def test_auto_switch_upper_shear_above_gradient_height(self):
+        import calc_controller
+        self.assertEqual(calc_controller.resolve_upper_shear(aw.MODE_REF10, B, 300.0, None), 0.0)
+        self.assertEqual(calc_controller.resolve_upper_shear(aw.MODE_REF10, B, 360.0, None), aw.DEFAULT_UPPER_WIND_SHEAR)
+        self.assertEqual(calc_controller.resolve_upper_shear(aw.MODE_REF10, B, 360.0, 0.0), 0.0)
+        self.assertEqual(calc_controller.resolve_upper_shear(aw.MODE_REF10, B, 360.0, 5.5), 5.5)
+        self.assertEqual(calc_controller.resolve_upper_shear(aw.MODE_REF10, NONE, 1000.0, None), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

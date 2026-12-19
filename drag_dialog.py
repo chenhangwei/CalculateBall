@@ -173,12 +173,20 @@ def report_html(report):
         e = result.extra
         extra = (f"<p>长径比 λ = {e['fineness']:.2f}；形状因子 = {e['form_factor']:.3f}；湿面积/最大截面积 = {e['wet_ratio']:.1f}；"
                  f"体积基准 CD<sub>V</sub>（参考面积 V<sup>2/3</sup>）= <b>{e['cd_volume']:.4f}</b>"
-                 "（艇身典型 0.02～0.04）。</p>")
+                 "（艇身典型 0.02～0.04）。</p>"
+                 "<p style='color:#1565c0'><b>关于参考面积：</b>上表 CD 以最大截面积（迎风面积）A<sub>f</sub> 为参考。"
+                 "艇身越胖，A<sub>f</sub> 增长越快，湿面积/最大截面积 越小，因此 CD 常随径长比增大而减小（λ≈2.5～3 时最低）；"
+                 "但实际风阻 = 动压 × CD × A<sub>f</sub>，艇越胖风阻越大。"
+                 "比较不同外形请看阻力面积 CD·A 或体积基准 CD<sub>V</sub>（同体积下 λ≈4～6 最小）。</p>")
     else:
         smooth = result.extra.get("smooth_cd")
         extra = ("<p>光滑圆球理论值（Morrison 相关式）："
                  + (f"{smooth:.3f}" if smooth is not None else "Re 超出相关式适用范围（>10⁶），超临界光滑球约 0.1～0.3")
                  + "。设计值不采用该降阻。</p>")
+    if report.get("drag_area") is not None:
+        extra += (f"<p>按采用值：迎风面积 {report['frontal']:.2f} m²，本体阻力面积 CD·A = <b>{report['drag_area']:.2f} m²</b>"
+                  + (f"，体积基准 CD<sub>V</sub> = <b>{report['cd_volume_used']:.4f}</b>"
+                     if report.get("cd_volume_used") is not None else "") + "。</p>")
     notes = "".join(f"<li>{n}</li>" for n in result.notes)
     notes = f"<p><b>提示</b></p><ul>{notes}</ul>" if notes else ""
     factors = "".join(f"<tr><td>{a}</td><td>{b}</td><td>{c}</td></tr>" for a, b, c in FACTORS)
@@ -232,7 +240,7 @@ def build_charts(report):
         c1.vmarkers.append((lam, f"当前 λ = {lam:.2f}", "#ef6c00"))
         c1.points.append((lam, result.extra["cd_volume"], f"当前（含附件）{result.extra['cd_volume']:.4f}", "#d32f2f"))
         charts.append(c1)
-        c2 = ChartWidget("等体积艇身阻力系数 CD,f（参考面积 最大截面积）随长径比变化", "长径比 L/D", "CD,f")
+        c2 = ChartWidget("等体积艇身阻力系数 CD,f（参考面积 最大截面积，非实际阻力）随长径比变化", "长径比 L/D", "CD,f")
         c2.xrange = (1.5, 10.0)
         values = [row[1] for row in sweep]
         c2.yrange = (0.0, max(values) * 1.15)

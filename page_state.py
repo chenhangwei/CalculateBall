@@ -1,6 +1,7 @@
 """计算页的保存 / 打开：采集页面全部输入控件，写入或读回 datafile 定义的文本数据文件。"""
 import os
 
+from PyQt5.QtCore import QSettings
 from PyQt5.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QFileDialog, QLineEdit, QMessageBox,
                              QRadioButton)
 
@@ -64,9 +65,14 @@ def collect_summary(ui, prefix):
 
 def build_payload(ui, prefix):
     info = hooks["get_info"]() if hooks["get_info"] else {}
-    return datafile.build_payload(prefix, collect_inputs(ui, prefix),
-                                  {"aux_ratio_manual": calc_controller.aux_manual(prefix)},
-                                  collect_summary(ui, prefix), info)
+    return datafile.build_payload(
+        prefix,
+        collect_inputs(ui, prefix),
+        {"aux_ratio_manual": calc_controller.aux_manual(prefix),
+         "size_manual": calc_controller.size_manual(prefix)},
+        collect_summary(ui, prefix),
+        info,
+    )
 
 
 def apply_payload(ui, payload):
@@ -90,6 +96,9 @@ def apply_payload(ui, payload):
             widget.setChecked(True)
         elif value is False and not isinstance(widget, QRadioButton):
             widget.setChecked(False)
+    size_key = "SphereDiameterLineEdit" if prefix == "Sphere" else "AirShipLengthLineEdit"
+    has_saved_size = bool(str(payload["inputs"].get(size_key, "")).strip())
+    calc_controller.set_size_manual(prefix, bool(payload["state"].get("size_manual", has_saved_size)))
     calc_controller.set_aux_manual(prefix, bool(payload["state"].get("aux_ratio_manual", False)))
     if hooks["set_info"] and payload.get("report_info"):
         hooks["set_info"](payload["report_info"])
@@ -105,10 +114,23 @@ def default_filename(ui, prefix):
     return f"{datafile.KIND_NAMES[prefix]}设计数据" + (f"_{label}{safe}m" if safe else "") + ".txt"
 
 
+def _last_data_dir():
+    folder = QSettings("CalculateApp", "Paths").value("data_dir", "", str)
+    return folder if folder and os.path.isdir(folder) else ""
+
+
+def _remember_data_dir(path):
+    folder = os.path.dirname(os.path.abspath(path))
+    if folder and os.path.isdir(folder):
+        QSettings("CalculateApp", "Paths").setValue("data_dir", folder)
+
+
 def save_page(ui, prefix, parent=None):
     """弹出保存对话框并写文件；返回保存路径，取消或失败返回 None。"""
     parent = parent or _page(ui, prefix)
-    path, _ = QFileDialog.getSaveFileName(parent, "保存计算数据", default_filename(ui, prefix), FILE_FILTER)
+    last_dir = _last_data_dir()
+    initial = os.path.join(last_dir, default_filename(ui, prefix)) if last_dir else default_filename(ui, prefix)
+    path, _ = QFileDialog.getSaveFileName(parent, "保存计算数据", initial, FILE_FILTER)
     if not path:
         return None
     if not os.path.splitext(path)[1]:
@@ -118,13 +140,14 @@ def save_page(ui, prefix, parent=None):
     except OSError as error:
         QMessageBox.critical(parent, "保存失败", f"无法写入文件：\n{path}\n\n{error}")
         return None
+    _remember_data_dir(path)
     return path
 
 
 def open_file(ui, parent=None):
     """弹出打开对话框并回填；数据属于另一页时自动切换到该页。返回打开的路径，取消或失败返回 None。"""
     parent = parent or ui.SpherePage
-    path, _ = QFileDialog.getOpenFileName(parent, "打开计算数据", "", FILE_FILTER)
+    path, _ = QFileDialog.getOpenFileName(parent, "打开计算数据", _last_data_dir(), FILE_FILTER)
     if not path:
         return None
     return load_path(ui, path, parent)
@@ -137,6 +160,7 @@ def load_path(ui, path, parent=None):
     except (OSError, datafile.DataFileError) as error:
         QMessageBox.critical(parent, "打开失败", f"{os.path.basename(path)}\n\n{error}")
         return None
+    _remember_data_dir(path)
     prefix = payload["kind"]
     if hasattr(ui, "tabWidget"):
         ui.tabWidget.setCurrentWidget(_page(ui, prefix))

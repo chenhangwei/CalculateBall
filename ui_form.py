@@ -3156,7 +3156,6 @@ class Ui_Widget(object):
         self.horizontalLayout_45.setStretch(1, 6)
         self.horizontalLayout_45.setStretch(2, 1)
         self.verticalLayout_AirShipCable.addLayout(self.horizontalLayout_45)
-        self.horizontalLayout.addLayout(self.verticalLayout_5)
         icon = QtGui.QIcon.fromTheme("phone")
         self.tabWidget.addTab(self.AirshipPage, icon, "")
         self.WindPage = QtWidgets.QWidget()

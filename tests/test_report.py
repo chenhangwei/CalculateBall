@@ -16,6 +16,12 @@ try:
 except ImportError:  # python-docx 未安装时跳过报告测试
     docx = None
 
+try:
+    import pptx
+    import report_pptx
+except ImportError:
+    pptx = None
+
 
 class SensitivityTests(unittest.TestCase):
     def setUp(self):
@@ -124,6 +130,144 @@ class ReportDocxTests(unittest.TestCase):
         ctx["images"] = {"shape": png, "wind": png}
         document, _ = self.build(ctx)
         self.assertEqual(len(document.inline_shapes), 2)
+
+    def test_staged_ropes_and_mooring_are_reported(self):
+        document, _ = self.build(rope_ctx())
+        text = self.texts(document)
+        for expected in ("系留支绳1", "锚泊工况受力", "锚泊绳组与锚泊拉点校核", "锚泊拉点", "迎风侧绳张紧"):
+            self.assertIn(expected, text)
+
+
+def rope_ctx():
+    import aerostat_wind as aw
+    from aerostat_model import MooringSpec, RopeStage
+    tether = [RopeStage("TetherRope3", "系留支绳3", 8, 10.0), RopeStage("TetherRope2", "系留支绳2", 16, 10.0),
+              RopeStage("TetherRope1", "系留支绳1", 32, 10.0)]
+    stages = [RopeStage("MoorMainRope", "锚泊主绳", 8, 50.0), RopeStage("MoorRope1", "锚泊支绳1", 32, 0.05),
+              RopeStage("MoorPullPoint", "锚泊拉点", 64, 50.0, True)]
+    spec = MooringSpec(wind=aw.WindProfile(aw.MODE_REF10, aw.TERRAIN_OPTIONS[1], 100.0, speed=25.0), mode="sphere", height=10.0, stages=stages)
+    return make_ctx("Sphere", tether_stages=tether, mooring=spec, pull_points=64)
+
+
+@unittest.skipIf(pptx is None, "需要 python-pptx")
+class ReportPptxTests(unittest.TestCase):
+    def setUp(self):
+        from PyQt5.QtWidgets import QApplication
+        self._app = QApplication.instance() or QApplication([])
+
+    def build(self, ctx):
+        stream = io.BytesIO()
+        report_pptx.generate(stream, ctx)
+        raw = stream.getvalue()
+        stream.seek(0)
+        return pptx.Presentation(stream), raw
+
+    def test_sphere_pptx_has_slides_charts_tables_and_gifs(self):
+        prs, raw = self.build(make_ctx("Sphere"))
+        self.assertGreaterEqual(len(prs.slides), 11)
+        self.assertTrue(zipfile.is_zipfile(io.BytesIO(raw)))
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = zf.namelist()
+            gifs = [n for n in names if n.startswith("ppt/media/") and n.endswith(".gif")]
+            charts = [n for n in names if n.startswith("ppt/charts/chart")]
+            self.assertEqual(len(gifs), 4)
+            self.assertGreaterEqual(len(charts), 3)
+        all_text = "\n".join(shape.text for slide in prs.slides for shape in slide.shapes if shape.has_text_frame)
+        self.assertIn("目录导航", all_text)
+        self.assertGreaterEqual(all_text.count("▶ 动图说明"), 4)
+
+    def test_airship_pptx_with_sweep_and_images(self):
+        from base64 import b64decode
+        png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+        ctx = make_ctx("AirShip")
+        ctx["images"] = {"shape": png, "wind": png, "budget": png, "tether": png, "sweep": png}
+        prs, _ = self.build(ctx)
+        self.assertEqual(len(prs.slides), 12)
+
+    def test_pptx_lists_weakest_mooring_stage(self):
+        prs, raw = self.build(rope_ctx())
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            gifs = [n for n in zf.namelist() if n.startswith("ppt/media/") and n.endswith(".gif")]
+            self.assertEqual(len(gifs), 5)
+        all_text = "\n".join(shape.text for slide in prs.slides for shape in slide.shapes if shape.has_text_frame)
+        self.assertIn("08 锚泊校核", all_text)
+        self.assertGreaterEqual(all_text.count("▶ 动图说明"), 5)
+        cells = [cell.text for slide in prs.slides for shape in slide.shapes if shape.has_table
+                 for row in shape.table.rows for cell in row.cells]
+        self.assertIn("锚泊 · 锚泊支绳1", cells)
+        self.assertIn("生存 · 系留支绳3安全系数", cells)
+    def test_export_dialogs_return_path_without_error(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import report_export
+
+        class _Check:
+            def __init__(self, val):
+                self._v = val
+
+            def isChecked(self):
+                return self._v
+
+        fake_ui = SimpleNamespace(
+            PrintPage=None,
+            radioButton_PrintSphere=_Check(True),
+            reportOptionBoxes={"open_after": _Check(True)},
+        )
+        with patch.object(report_export, "default_filename", return_value="测试报告"), \
+             patch.object(report_export, "export_ppt_report", return_value="a.pptx"), \
+             patch.object(report_export, "export_report", return_value="a.docx"), \
+             patch.object(report_export.QDesktopServices, "openUrl") as open_mock, \
+             patch.object(report_export.QMessageBox, "information") as info_mock:
+            with patch.object(report_export.QFileDialog, "getSaveFileName", return_value=("a.pptx", "")):
+                self.assertEqual(report_export.export_ppt_dialog(fake_ui), "a.pptx")
+            fake_ui.reportOptionBoxes["open_after"] = _Check(False)
+            with patch.object(report_export.QFileDialog, "getSaveFileName", return_value=("a.pptx", "")):
+                self.assertEqual(report_export.export_ppt_dialog(fake_ui), "a.pptx")
+            with patch.object(report_export.QFileDialog, "getSaveFileName", return_value=("a.docx", "")):
+                self.assertEqual(report_export.export_dialog(fake_ui), "a.docx")
+            self.assertEqual(open_mock.call_count, 1)
+            self.assertEqual(info_mock.call_count, 2)
+
+    def test_dialog_remembers_last_directories(self):
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import page_state
+        import report_export
+
+        class _Check:
+            def __init__(self, val):
+                self._v = val
+
+            def isChecked(self):
+                return self._v
+
+        fake_ui = SimpleNamespace(
+            PrintPage=None,
+            SpherePage=None,
+            radioButton_PrintSphere=_Check(True),
+            reportOptionBoxes={"open_after": _Check(False)},
+        )
+        with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+            from PyQt5.QtCore import QSettings
+            s = QSettings("CalculateApp", "Paths")
+            old_data, old_export = s.value("data_dir", "", str), s.value("export_dir", "", str)
+            try:
+                data_file = os.path.join(d1, "demo.txt")
+                export_file = os.path.join(d2, "demo.pptx")
+                page_state._remember_data_dir(data_file)
+                self.assertEqual(page_state._last_data_dir(), d1)
+                report_export._remember_export_dir(export_file)
+                self.assertEqual(report_export._last_export_dir(), d2)
+                with patch.object(report_export, "default_filename", return_value="测试"), \
+                     patch.object(report_export, "export_ppt_report", return_value=export_file), \
+                     patch.object(report_export.QMessageBox, "information"), \
+                     patch.object(report_export.QFileDialog, "getSaveFileName", return_value=(export_file, "")) as dlg:
+                    report_export.export_ppt_dialog(fake_ui)
+                    self.assertEqual(dlg.call_args[0][2], os.path.join(d2, "测试.pptx"))
+            finally:
+                s.setValue("data_dir", old_data)
+                s.setValue("export_dir", old_export)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from aerostat_physics import calculate_corrected_air_density
 RHO_REF = 1.22583  # 风级表口径：q = v²/16 kgf/m²，对应海平面标准空气密度 kg/m³
 G_PEAK = 2.5       # GB 50009 峰值因子 g
 FREE_ATMOSPHERE_TURBULENCE = 0.07  # 自由大气湍流强度的工程假设值，需按站点实测校准
+DEFAULT_UPPER_WIND_SHEAR = 4.0     # 超梯度风高度时自动采用的自由大气高空风切变率（m/s/km，中纬度经验值 3~6）
 
 # 地貌参数：(μz 系数 c, μz 指数 e, 截断高度, 梯度风高度, 10 m 湍流强度 I10, 湍流指数 α)
 TERRAIN_PARAMS = {
@@ -112,26 +113,40 @@ class WindProfile:
     scale 用于整体缩放，便于反算最大允许风速。
     """
 
-    def __init__(self, mode, terrain_text, target_height, speed=0.0, table=None, scale=1.0):
+    def __init__(self, mode, terrain_text, target_height, speed=0.0, table=None, scale=1.0, upper_shear=0.0):
         self.mode = mode
         self.terrain = terrain_text
         self.target_height = float(target_height)
         self.speed_ref = float(speed)
         self.table = list(table) if table else None
         self.scale = float(scale)
+        self.upper_shear = float(upper_shear or 0.0)
         if mode == MODE_TABLE and not self.table:
             raise ValueError("自定义风廓线表为空")
 
     def speed(self, z):
         z = max(float(z), 0.0)
+        zg = gradient_height(self.terrain)
         if self.mode == MODE_REF10:
             if _terrain(self.terrain) is None:
                 value = self.speed_ref
             else:
                 value = self.speed_ref * speed_shape(z, self.terrain)
+                if zg is not None and z > zg and self.upper_shear != 0.0:
+                    value = max(value + self.upper_shear * (z - zg) / 1000.0, 0.0)
         elif self.mode == MODE_TARGET:
-            denominator = speed_shape(self.target_height, self.terrain)
-            value = self.speed_ref * speed_shape(z, self.terrain) / denominator if denominator > 0 else self.speed_ref
+            if zg is not None and self.upper_shear != 0.0 and self.target_height > zg:
+                v_zg = max(self.speed_ref - self.upper_shear * (self.target_height - zg) / 1000.0, 0.0)
+                if z <= zg:
+                    denom = speed_shape(zg, self.terrain)
+                    value = v_zg * speed_shape(z, self.terrain) / denom if denom > 0 else v_zg
+                else:
+                    value = max(v_zg + self.upper_shear * (z - zg) / 1000.0, 0.0)
+            else:
+                denominator = speed_shape(self.target_height, self.terrain)
+                value = self.speed_ref * speed_shape(z, self.terrain) / denominator if denominator > 0 else self.speed_ref
+                if zg is not None and z > zg and self.upper_shear != 0.0:
+                    value = max(value + self.upper_shear * (z - zg) / 1000.0, 0.0)
         else:
             value = self._table_speed(z)
         return value * self.scale
@@ -151,7 +166,7 @@ class WindProfile:
 
     def scaled(self, factor):
         return WindProfile(self.mode, self.terrain, self.target_height, self.speed_ref, self.table,
-                           self.scale * factor)
+                           self.scale * factor, self.upper_shear)
 
 
 class WindField:

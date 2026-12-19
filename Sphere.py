@@ -71,20 +71,20 @@ class Sphere:
             return 0.0
         return bisect_increasing(lambda h: self._cap_volume(h) - volume, 0.0, 2 * self.a)
 
-    def _cap_lateral_area(self, h):
+    def _cap_lateral_area(self, h, steps=400):
         a, b = self.a, self.b
 
         def element(z):
             return 2 * PI * math.sqrt(max(b * b * (1 - z * z / (a * a)) + b ** 4 * z * z / a ** 4, 0.0))
 
-        return simpson(element, -a, -a + h, 400)
+        return simpson(element, -a, -a + h, steps)
 
-    def _aux_cap(self, total_volume, ratio):
+    def _aux_cap(self, total_volume, ratio, steps=400):
         ratio = min(max(float(ratio), 0.0), 0.999)
         if ratio == 0:
             return 0.0, 0.0
         h = self._cap_height(ratio * total_volume)
-        return self._cap_lateral_area(h), h
+        return self._cap_lateral_area(h, steps), h
 
     def Calculate_AuxiliaryAirbagHeight(self, sphereVolume, auxiliaryAirbagRatio):
         return self._aux_cap(sphereVolume, auxiliaryAirbagRatio)[1]
@@ -92,6 +92,6 @@ class Sphere:
     def Calculate_AuxiliaryAirbagArea(self, sphereVolume, auxiliaryAirbagRatio):
         return self._aux_cap(sphereVolume, auxiliaryAirbagRatio)[0]
 
-    def auxiliary_geometry(self, ratio):
+    def auxiliary_geometry(self, ratio, steps=400):
         """返回 (副气囊面积 m², 球冠高度 m)，副气囊体积 = ratio × 总体积。"""
-        return self._aux_cap(self.Calculate_volume(), ratio)
+        return self._aux_cap(self.Calculate_volume(), ratio, steps)

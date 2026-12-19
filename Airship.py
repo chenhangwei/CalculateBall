@@ -66,7 +66,7 @@ class Airship:
         return bisect_increasing(lambda h: self._cap_volume(h) - volume, 0.0, 2 * self.b)
 
     @staticmethod
-    def _half_spheroid_cap_area(a, b, h):
+    def _half_spheroid_cap_area(a, b, h, steps=2000):
         """半椭球（x ≥ 0）表面上高度不超过截面 z = -(b-h) 的部分的面积。"""
         z0 = b - h
 
@@ -83,15 +83,15 @@ class Airship:
                 half_angle = math.acos(ratio)
             return rho * math.sqrt(b * b * math.cos(theta) ** 2 + a * a * math.sin(theta) ** 2) * 2 * half_angle
 
-        return simpson(element, 0.0, PI / 2, 2000)
+        return simpson(element, 0.0, PI / 2, steps)
 
-    def _aux(self, ratio):
+    def _aux(self, ratio, steps=2000):
         ratio = min(max(float(ratio), 0.0), 0.999)
         if ratio == 0:
             return 0.0, 0.0
         h = self._cap_height(ratio * self.calculate_volume())
-        area = (self._half_spheroid_cap_area(self.a1, self.b, h)
-                + self._half_spheroid_cap_area(self.a2, self.b, h))
+        area = (self._half_spheroid_cap_area(self.a1, self.b, h, steps)
+                + self._half_spheroid_cap_area(self.a2, self.b, h, steps))
         return area, h
 
     def calculate_AuxiliaryAirbagHeight(self, auxiliaryAirbagRatio):
@@ -100,6 +100,6 @@ class Airship:
     def calculate_AuxiliaryArea(self, auxiliaryAirbagRatio):
         return self._aux(auxiliaryAirbagRatio)[0]
 
-    def auxiliary_geometry(self, ratio):
+    def auxiliary_geometry(self, ratio, steps=2000):
         """返回 (副气囊面积 m², 球冠高度 m)，副气囊体积 = ratio × 艇身总体积。"""
-        return self._aux(ratio)
+        return self._aux(ratio, steps)

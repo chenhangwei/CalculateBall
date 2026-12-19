@@ -6,7 +6,7 @@ import re
 from PyQt5.QtCore import QSettings, Qt, QUrl
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox, QLabel, QLineEdit,
-                             QMessageBox, QRadioButton, QTextBrowser, QTextEdit, QWidget)
+                             QMessageBox, QPushButton, QRadioButton, QTextBrowser, QTextEdit, QWidget)
 
 import calc_controller
 import diagrams
@@ -16,15 +16,15 @@ from aerostat_model import sensitivity_speeds, wind_sweep
 INFO_FIELDS = (("title", "报告标题", "留空则按“尺寸 + 类型 + 设计计算报告”自动生成"), ("project", "项目名称", ""),
                ("number", "报告编号", ""), ("version", "版本", "默认 V1.0"), ("organization", "编制单位", ""),
                ("author", "编制", ""), ("reviewer", "审核", ""), ("approver", "批准", ""))
-OPTIONS = (("figures", "包含图表（外形、风廓线、浮力瀑布图、受力姿态）", True),
+OPTIONS = (("figures", "包含图表（外形、风廓线、浮力瀑布图、受力姿态、锚泊受力）", True),
            ("sensitivity", "包含风速敏感性分析", True),
            ("appendix", "包含附录（全部输入与结果参数清单、假设与符号）", True),
-           ("open_after", "导出完成后用 Word 打开", True))
+           ("open_after", "导出完成后自动打开文件", True))
 GROUPS = {"Sphere": ("Banner", "Geometry", "Material", "Load", "Cable", "Result1", "Result2", "Result3"),
           "AirShip": ("Banner", "Geometry", "Material", "Load", "Cable", "Result1", "Result2", "Result3")}
 PAGES = {"Sphere": "SpherePage", "AirShip": "AirshipPage"}
 FIGURE_SIZES = {"shape": (980, 470), "wind": (960, 480), "budget": (1000, 460), "tether": (1000, 520),
-                "volume": (1000, 460), "sensitivity": (1000, 580), "sweep": (1000, 700)}
+                "mooring": (1000, 560), "volume": (1000, 460), "sensitivity": (1000, 580), "sweep": (1000, 700)}
 AIRSHIP_SHAPE_SIZE = (800, 440)   # 飞艇外形图的数据面板在报告里由参数表代替，故可更窄
 FIGURE_FONT_PT = 11.0
 
@@ -48,6 +48,11 @@ def setup_report_page(ui):
     ui.groupBox_PrintSource.setTitle("选择数据源（使用该计算页当前的输入与结果）")
     ui.groupBox_PrintActions.setTitle("操作")
     ui.pushButton_PrintPreview.setText("刷新预览")
+    ppt_index = ui.horizontalLayout_PrintActions.indexOf(ui.pushButton_ExportPDF)
+    ui.pushButton_ExportPPT = QPushButton("导出 PPT 报告…", ui.groupBox_PrintActions)
+    ui.pushButton_ExportPPT.setObjectName("pushButton_ExportPPT")
+    ui.pushButton_ExportPPT.setToolTip("生成包含动态流体/风场/系留/呼吸仿真图、原生统计图表与核心数据表的专业 PPT 报告（.pptx）")
+    ui.horizontalLayout_PrintActions.insertWidget(ppt_index, ui.pushButton_ExportPPT)
     ui.pushButton_ExportPDF.setText("导出 Word 报告…")
     ui.pushButton_ExportPDF.setToolTip("生成包含摘要、设计输入、计算方法、结果图表、校核结论与附录的 Word 研究报告（.docx）")
     ui.pushButton_Print.setVisible(False)
@@ -96,6 +101,7 @@ def setup_report_page(ui):
     refresh = lambda *_: refresh_preview(ui)  # noqa: E731
     ui.pushButton_PrintPreview.clicked.connect(refresh)
     ui.radioButton_PrintSphere.toggled.connect(refresh)
+    ui.pushButton_ExportPPT.clicked.connect(lambda: export_ppt_dialog(ui))
     ui.pushButton_ExportPDF.clicked.connect(lambda: export_dialog(ui))
     ui.tabWidget.currentChanged.connect(lambda index: refresh_preview(ui) if ui.tabWidget.widget(index) is ui.PrintPage else None)
 
@@ -151,7 +157,7 @@ def preview_html(ctx):
             "<table border='1' cellspacing='0' cellpadding='4' width='100%'>"
             "<tr bgcolor='#e8eef6'><th>指标</th><th>计算值</th><th>要求</th><th>判定</th></tr>" + rows + "</table>"
             f"<h3>报告章节</h3><ol>{outline}</ol>"
-            "<p><font color='#666666'>点击“导出 Word 报告…”生成完整的 .docx 文档（含图表与数据表）。此处仅显示摘要预览。</font></p>")
+            "<p><font color='#666666'>点击“导出 PPT 报告…”生成含动态流体/风场/系留图与统计图表的 .pptx 演示文稿，或点击“导出 Word 报告…”生成完整 .docx 文档。此处仅显示摘要预览。</font></p>")
 
 
 # ---------------------------------------------------------------- 数据收集
@@ -214,6 +220,7 @@ def render_figures(ui, prefix, ctx):
     images = {}
     sources = {"shape": (diagrams.ShapeCanvas, panel.shape.data), "wind": (diagrams.WindCanvas, panel.wind.data),
                "budget": (diagrams.BudgetCanvas, panel.budget.data), "tether": (diagrams.TetherCanvas, panel.tether.data),
+               "mooring": (diagrams.MooringCanvas, getattr(panel, "mooring", None).data if getattr(panel, "mooring", None) else None),
                "volume": (diagrams.VolumeCanvas, panel.volume.data),
                "sweep": (diagrams.SweepCanvas, panel.sweep.data)}
     rows = ctx.get("sensitivity")
@@ -240,7 +247,10 @@ def render_figures(ui, prefix, ctx):
 
 # ---------------------------------------------------------------- 导出
 def default_filename(ui, prefix):
-    import report_docx
+    try:
+        import report_docx
+    except ModuleNotFoundError as error:
+        raise ReportError(f"缺少导出 Word 所需的依赖库（{error.name}），请运行 pip install python-docx 安装。") from error
     ctx = collect_context(ui, prefix, full=False)
     title = report_docx.Report(ctx).title
     return re.sub(r'[<>:"/\\|?*]', "", title).strip() or "设计计算报告"
@@ -248,7 +258,10 @@ def default_filename(ui, prefix):
 
 def export_report(ui, prefix, path):
     """重新计算并生成报告到 path；失败抛 ReportError。"""
-    import report_docx
+    try:
+        import report_docx
+    except ModuleNotFoundError as error:
+        raise ReportError(f"缺少导出 Word 所需的依赖库（{error.name}），请运行 pip install python-docx 安装。") from error
     QApplication.setOverrideCursor(Qt.WaitCursor)
     try:
         if not calc_controller.calculate_now(prefix):
@@ -266,6 +279,21 @@ def export_report(ui, prefix, path):
     return path
 
 
+def _last_export_dir():
+    settings = QSettings("CalculateApp", "Paths")
+    for key in ("export_dir", "data_dir"):
+        folder = settings.value(key, "", str)
+        if folder and os.path.isdir(folder):
+            return folder
+    return ""
+
+
+def _remember_export_dir(path):
+    folder = os.path.dirname(os.path.abspath(path))
+    if folder and os.path.isdir(folder):
+        QSettings("CalculateApp", "Paths").setValue("export_dir", folder)
+
+
 def export_dialog(ui):
     prefix = _selected_prefix(ui)
     try:
@@ -273,7 +301,9 @@ def export_dialog(ui):
     except ReportError as error:
         QMessageBox.warning(ui.PrintPage, "无法导出", str(error))
         return None
-    path, _ = QFileDialog.getSaveFileName(ui.PrintPage, "导出 Word 报告", f"{name}.docx", "Word 文档 (*.docx)")
+    last_dir = _last_export_dir()
+    initial = os.path.join(last_dir, f"{name}.docx") if last_dir else f"{name}.docx"
+    path, _ = QFileDialog.getSaveFileName(ui.PrintPage, "导出 Word 报告", initial, "Word 文档 (*.docx)")
     if not path:
         return None
     if not path.lower().endswith(".docx"):
@@ -287,10 +317,65 @@ def export_dialog(ui):
         logging.exception(error)
         QMessageBox.critical(ui.PrintPage, "导出失败", f"生成报告时出错：\n{error}")
         return None
+    _remember_export_dir(path)
     if get_options(ui).get("open_after"):
         QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(path)))
     else:
         QMessageBox.information(ui.PrintPage, "导出成功", f"报告已保存至：\n{path}")
+    return path
+
+
+def export_ppt_report(ui, prefix, path):
+    """重新计算并生成 PPT 报告到 path；失败抛 ReportError。"""
+    try:
+        import report_pptx
+    except ModuleNotFoundError as error:
+        raise ReportError(f"缺少导出 PPT 所需的依赖库（{error.name}），请运行 pip install python-pptx Pillow 安装。") from error
+    QApplication.setOverrideCursor(Qt.WaitCursor)
+    try:
+        if not calc_controller.calculate_now(prefix):
+            raise ReportError("当前输入不完整或有误，无法计算。请先在计算页填写必要输入。")
+        ctx = collect_context(ui, prefix)
+        try:
+            report_pptx.generate(path, ctx)
+        except PermissionError as error:
+            raise ReportError(f"无法写入文件，可能已在 PowerPoint 中打开：\n{path}") from error
+    finally:
+        QApplication.restoreOverrideCursor()
+    settings = QSettings("CalculateApp", "Report")
+    for key in ("organization", "author", "reviewer", "approver"):
+        settings.setValue(f"info/{key}", ctx["info"].get(key, ""))
+    return path
+
+
+def export_ppt_dialog(ui):
+    prefix = _selected_prefix(ui)
+    try:
+        name = default_filename(ui, prefix)
+    except ReportError as error:
+        QMessageBox.warning(ui.PrintPage, "无法导出", str(error))
+        return None
+    last_dir = _last_export_dir()
+    initial = os.path.join(last_dir, f"{name}.pptx") if last_dir else f"{name}.pptx"
+    path, _ = QFileDialog.getSaveFileName(ui.PrintPage, "导出 PPT 报告", initial, "PowerPoint 演示文稿 (*.pptx)")
+    if not path:
+        return None
+    if not path.lower().endswith(".pptx"):
+        path += ".pptx"
+    try:
+        export_ppt_report(ui, prefix, path)
+    except ReportError as error:
+        QMessageBox.warning(ui.PrintPage, "导出失败", str(error))
+        return None
+    except Exception as error:  # noqa: BLE001
+        logging.exception(error)
+        QMessageBox.critical(ui.PrintPage, "导出失败", f"生成 PPT 报告时出错：\n{error}")
+        return None
+    _remember_export_dir(path)
+    if get_options(ui).get("open_after"):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(path)))
+    else:
+        QMessageBox.information(ui.PrintPage, "导出成功", f"PPT 报告已保存至：\n{path}")
     return path
 
 

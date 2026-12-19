@@ -60,7 +60,9 @@ class GasExpansionTests(unittest.TestCase):
     def test_recommended_ratio_matches_pressure_height(self):
         for dt, sh in ((0.0, 0.0), (15.0, 0.0), (15.0, 10.0)):
             ratio = ap.recommend_auxiliary_ratio(500, 800, 15.0, dt, sh)
-            self.assertAlmostEqual(ap.calculate_pressure_height(500, 15.0, dt, sh, ratio), 800, delta=0.5)
+            x_min = ap.fill_contraction_ratio(15.0, dt)
+            free = 1.0 - (1.0 - ratio) / x_min
+            self.assertAlmostEqual(ap.calculate_pressure_height(500, 15.0, dt, sh, free), 800, delta=0.5)
 
     def test_warm_fill_recommendation_covers_cold_night(self):
         dt, sh, fill_t = 15.0, 5.0, 25.0
@@ -72,6 +74,24 @@ class GasExpansionTests(unittest.TestCase):
         self.assertAlmostEqual(ratio, ap.recommend_auxiliary_ratio(500, 800, 15.0, dt, sh), places=12)
         free = 1.0 - (1.0 - ratio) / x_min
         self.assertAlmostEqual(ap.calculate_pressure_height(500, 15.0, dt, sh, free, fill_temp_c=fill_t), 800, delta=0.5)
+
+    def test_cold_air_column_drops_pressure_faster_and_expands_more_with_height(self):
+        p_cold = ap.calculate_actual_air_pressure(1000.0, 0.0, -20.0)
+        p_hot = ap.calculate_actual_air_pressure(1000.0, 0.0, 40.0)
+        self.assertLess(p_cold, p_hot)
+        exp_cold = ap.gas_expansion_ratio(0.0, 1000.0, -20.0, 0.0, 0.0)
+        exp_hot = ap.gas_expansion_ratio(0.0, 1000.0, 40.0, 0.0, 0.0)
+        self.assertGreater(exp_cold, exp_hot)
+
+    def test_temperature_effect_and_hot_air_lift(self):
+        isa_t = ap.calculate_temperature(500.0)
+        self.assertAlmostEqual(ap.calculate_temperature_effect(500.0, 500.0, "氦气", isa_t), 0.0, delta=0.15)
+        self.assertGreater(ap.calculate_temperature_effect(500.0, 500.0, "氦气", -10.0), 0.0)
+        self.assertLess(ap.calculate_temperature_effect(500.0, 500.0, "氦气", 35.0), 0.0)
+        cell_cold = ap.gas_cell_lift(500.0, 500.0, 1.0, 100.0, 0.0, 200.0, 0.0, 80.0, "热空气", field_temp_c=0.0)
+        cell_hot = ap.gas_cell_lift(500.0, 500.0, 1.0, 100.0, 35.0, 200.0, 35.0, 80.0, "热空气", field_temp_c=35.0)
+        self.assertGreater(cell_cold["lift_kg"], cell_hot["lift_kg"])
+        self.assertGreater(cell_hot["lift_kg"], 0.0)
 
 
 class AuxRatioFromFillTests(unittest.TestCase):
