@@ -13,7 +13,11 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=db_datas,
-    hiddenimports=['report_docx', 'report_pptx', 'aerostat_sizing', 'sizing_dialog', 'PIL.GifImagePlugin', 'xlsxwriter'],
+    hiddenimports=[
+        'report_docx', 'report_pptx', 'dxf_export', 'aerostat_sizing', 'sizing_dialog',
+        'aerostat_3d', 'aerostat_cutting', 'aerostat_thermal', 'design_studio', 'i18n', 'intelligent_assistant',
+        'PIL.GifImagePlugin', 'xlsxwriter',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

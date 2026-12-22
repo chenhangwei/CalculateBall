@@ -5,15 +5,18 @@ import re
 
 from PyQt5.QtCore import QSettings, Qt, QUrl
 from PyQt5.QtGui import QDesktopServices
-from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox, QLabel, QLineEdit,
-                             QMessageBox, QPushButton, QRadioButton, QTextBrowser, QTextEdit, QWidget)
+from PyQt5.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                             QGridLayout, QGroupBox, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+                             QRadioButton, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
 
 import calc_controller
 import diagrams
 from aerostat_model import sensitivity_speeds, wind_sweep
 
 # (键, 标签, 提示)
-INFO_FIELDS = (("title", "报告标题", "留空则按“尺寸 + 类型 + 设计计算报告”自动生成"), ("project", "项目名称", ""),
+INFO_FIELDS = (("project", "项目名称 *", "必填：用于区分不同项目或方案（保存/导出自动写入文件名与封面）"),
+               ("description", "项目描述 *", "必填：简要说明作业场景、载荷任务或方案差异"),
+               ("title", "报告标题", "留空则按“项目名称 + 尺寸 + 类型 + 设计计算报告”自动生成"),
                ("number", "报告编号", ""), ("version", "版本", "默认 V1.0"), ("organization", "编制单位", ""),
                ("author", "编制", ""), ("reviewer", "审核", ""), ("approver", "批准", ""))
 OPTIONS = (("figures", "包含图表（外形、风廓线、浮力瀑布图、受力姿态、锚泊受力）", True),
@@ -24,7 +27,8 @@ GROUPS = {"Sphere": ("Banner", "Geometry", "Material", "Load", "Cable", "Result1
           "AirShip": ("Banner", "Geometry", "Material", "Load", "Cable", "Result1", "Result2", "Result3")}
 PAGES = {"Sphere": "SpherePage", "AirShip": "AirshipPage"}
 FIGURE_SIZES = {"shape": (980, 470), "wind": (960, 480), "budget": (1000, 460), "tether": (1000, 520),
-                "mooring": (1000, 560), "volume": (1000, 460), "sensitivity": (1000, 580), "sweep": (1000, 700)}
+                "mooring": (1000, 560), "volume": (1000, 460), "sensitivity": (1000, 580), "sweep": (1000, 700),
+                "tail": (1000, 620)}
 AIRSHIP_SHAPE_SIZE = (800, 440)   # 飞艇外形图的数据面板在报告里由参数表代替，故可更窄
 FIGURE_FONT_PT = 11.0
 
@@ -103,17 +107,96 @@ def setup_report_page(ui):
     ui.radioButton_PrintSphere.toggled.connect(refresh)
     ui.pushButton_ExportPPT.clicked.connect(lambda: export_ppt_dialog(ui))
     ui.pushButton_ExportPDF.clicked.connect(lambda: export_dialog(ui))
+    if not hasattr(ui, "pushButton_ExportDXF"):
+        ui.pushButton_ExportDXF = QPushButton("导出 1:1 CAD 图纸 (DXF)", ui.groupBox_PrintActions)
+        ui.pushButton_ExportDXF.setObjectName("pushButton_ExportDXF")
+        ui.pushButton_ExportDXF.setToolTip("导出 1:1 比例（单位 mm）飞艇/气球轮廓、副气囊、尾翼平面下料图与翼型剖面 CAD 图纸 (.dxf)")
+        actions_layout = ui.groupBox_PrintActions.layout()
+        if actions_layout is not None:
+            actions_layout.addWidget(ui.pushButton_ExportDXF)
+        ui.pushButton_ExportDXF.clicked.connect(lambda: export_dxf_dialog(ui))
     ui.tabWidget.currentChanged.connect(lambda index: refresh_preview(ui) if ui.tabWidget.widget(index) is ui.PrintPage else None)
 
 
 def get_info(ui):
-    return {key: edit.text().strip() for key, edit in ui.reportInfoEdits.items()}
+    edits = getattr(ui, "reportInfoEdits", None) or {}
+    return {key: edit.text().strip() for key, edit in edits.items()}
 
 
 def set_info(ui, info):
-    for key, edit in ui.reportInfoEdits.items():
+    edits = getattr(ui, "reportInfoEdits", None) or {}
+    for key, edit in edits.items():
         if key in info:
             edit.setText(str(info[key]))
+
+
+def ensure_project_metadata(ui, parent=None, action="保存/导出"):
+    """确保“项目名称”和“项目描述”均已填写；若缺失则弹出必填对话框补填。
+
+    返回 (project, description)；用户取消返回 None。
+    """
+    info = get_info(ui)
+    project = info.get("project", "").strip()
+    desc = info.get("description", "").strip()
+    if project and desc:
+        return project, desc
+
+    dlg = QDialog(parent or getattr(ui, "PrintPage", None))
+    dlg.setWindowTitle(f"填写项目信息 — {action}")
+    dlg.setMinimumWidth(440)
+    vbox = QVBoxLayout(dlg)
+    tip = QLabel(f"在{action}前，请必须填写「项目名称」与「项目描述」，以便后续区分不同项目与方案：", dlg)
+    tip.setWordWrap(True)
+    vbox.addWidget(tip)
+
+    form = QFormLayout()
+    proj_edit = QLineEdit(project, dlg)
+    proj_edit.setPlaceholderText("例如：某边防哨所 500m 通信系留气球方案 A")
+    desc_edit = QPlainTextEdit(desc, dlg)
+    desc_edit.setPlaceholderText("例如：海拔 1200m，载荷 50kg，抗 8 级工作风 / 10 级生存风，双副气囊方案")
+    desc_edit.setFixedHeight(84)
+    form.addRow("项目名称 *：", proj_edit)
+    form.addRow("项目描述 *：", desc_edit)
+    vbox.addLayout(form)
+
+    err_lbl = QLabel("", dlg)
+    err_lbl.setStyleSheet("color: #c62828; font-weight: bold;")
+    err_lbl.setVisible(False)
+    vbox.addWidget(err_lbl)
+
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg)
+    buttons.button(QDialogButtonBox.Ok).setText("确认并继续")
+    buttons.button(QDialogButtonBox.Cancel).setText("取消")
+    vbox.addWidget(buttons)
+
+    def _on_accept():
+        p_val = proj_edit.text().strip()
+        d_val = desc_edit.toPlainText().strip()
+        if not p_val or not d_val:
+            missing = []
+            if not p_val:
+                missing.append("项目名称")
+            if not d_val:
+                missing.append("项目描述")
+            err_lbl.setText(f"请填写必填项：{'、'.join(missing)}")
+            err_lbl.setVisible(True)
+            (proj_edit if not p_val else desc_edit).setFocus()
+            return
+        dlg.accept()
+
+    buttons.accepted.connect(_on_accept)
+    buttons.rejected.connect(dlg.reject)
+    if not project:
+        proj_edit.setFocus()
+    else:
+        desc_edit.setFocus()
+
+    if dlg.exec_() != QDialog.Accepted:
+        return None
+    project = proj_edit.text().strip()
+    desc = desc_edit.toPlainText().strip()
+    set_info(ui, {"project": project, "description": desc})
+    return project, desc
 
 
 def get_options(ui):
@@ -223,6 +306,8 @@ def render_figures(ui, prefix, ctx):
                "mooring": (diagrams.MooringCanvas, getattr(panel, "mooring", None).data if getattr(panel, "mooring", None) else None),
                "volume": (diagrams.VolumeCanvas, panel.volume.data),
                "sweep": (diagrams.SweepCanvas, panel.sweep.data)}
+    if getattr(panel, "tail", None) is not None and panel.tail.data:
+        sources["tail"] = (diagrams.TailCanvas, panel.tail.data)
     rows = ctx.get("sensitivity")
     if ctx["options"].get("sensitivity") and rows:
         wind = res["work"]["wind"]
@@ -253,7 +338,9 @@ def default_filename(ui, prefix):
         raise ReportError(f"缺少导出 Word 所需的依赖库（{error.name}），请运行 pip install python-docx 安装。") from error
     ctx = collect_context(ui, prefix, full=False)
     title = report_docx.Report(ctx).title
-    return re.sub(r'[<>:"/\\|?*]', "", title).strip() or "设计计算报告"
+    project = ctx["info"].get("project", "").strip()
+    raw = title if (not project or project in title) else f"{project}_{title}"
+    return re.sub(r'[<>:"/\\|?*]', "", raw).strip() or "设计计算报告"
 
 
 def export_report(ui, prefix, path):
@@ -295,6 +382,8 @@ def _remember_export_dir(path):
 
 
 def export_dialog(ui):
+    if ensure_project_metadata(ui, ui.PrintPage, action="导出 Word 报告") is None:
+        return None
     prefix = _selected_prefix(ui)
     try:
         name = default_filename(ui, prefix)
@@ -349,6 +438,8 @@ def export_ppt_report(ui, prefix, path):
 
 
 def export_ppt_dialog(ui):
+    if ensure_project_metadata(ui, ui.PrintPage, action="导出 PPT 报告") is None:
+        return None
     prefix = _selected_prefix(ui)
     try:
         name = default_filename(ui, prefix)
@@ -376,6 +467,65 @@ def export_ppt_dialog(ui):
         QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(path)))
     else:
         QMessageBox.information(ui.PrintPage, "导出成功", f"PPT 报告已保存至：\n{path}")
+    return path
+
+
+def export_dxf(ui, prefix, path):
+    """生成 1:1 工程轮廓与尾翼 CAD 图纸 (.dxf)。"""
+    import dxf_export
+    if not calc_controller.calculate_now(prefix):
+        raise ReportError("当前输入不完整或有误，无法计算。请先在计算页填写必要输入。")
+    ctx = collect_context(ui, prefix, full=False)
+    shape = dict(ctx["geometry"]["shape"])
+    panel = getattr(ui, f"{prefix}Diagrams", None)
+    if panel is not None and getattr(panel, "shape", None) is not None and panel.shape.data:
+        shape.setdefault("aux_h", panel.shape.data.get("aux_h", 0.0))
+    project = ctx["info"].get("project", "").strip()
+    desc = ctx["info"].get("description", "").strip()
+    base_title = ctx["info"].get("title") or default_filename(ui, prefix)
+    title = base_title if (not project or project in base_title) else f"{project} - {base_title}"
+    if desc:
+        short_desc = desc.replace("\n", " ")[:48]
+        title = f"{title} ({short_desc})"
+    content = (
+        dxf_export.build_sphere_dxf(shape, title=title)
+        if prefix == "Sphere"
+        else dxf_export.build_airship_dxf(shape, title=title)
+    )
+    # 与 DXF HEADER 中的 $DWGCODEPAGE = ANSI_936 严格一致，确保 AutoCAD/中望/浩辰中文无乱码
+    with open(path, "w", encoding="gb18030", errors="replace") as fp:
+        fp.write(content)
+    return path
+
+
+def export_dxf_dialog(ui):
+    if ensure_project_metadata(ui, ui.PrintPage, action="导出 1:1 CAD 图纸 (DXF)") is None:
+        return None
+    prefix = _selected_prefix(ui)
+    try:
+        name = default_filename(ui, prefix)
+    except ReportError as error:
+        QMessageBox.warning(ui.PrintPage, "无法导出", str(error))
+        return None
+    last_dir = _last_export_dir()
+    suffix = "1比1轮廓图纸" if prefix == "Sphere" else "1比1轮廓与尾翼图纸"
+    initial = os.path.join(last_dir, f"{name}_{suffix}.dxf") if last_dir else f"{name}_{suffix}.dxf"
+    path, _ = QFileDialog.getSaveFileName(ui.PrintPage, "导出 1:1 CAD 图纸 (DXF)", initial, "AutoCAD DXF 图纸 (*.dxf)")
+    if not path:
+        return None
+    if not path.lower().endswith(".dxf"):
+        path += ".dxf"
+    try:
+        export_dxf(ui, prefix, path)
+    except ReportError as error:
+        QMessageBox.warning(ui.PrintPage, "导出失败", str(error))
+        return None
+    except Exception as error:  # noqa: BLE001
+        logging.exception(error)
+        QMessageBox.critical(ui.PrintPage, "导出失败", f"生成 DXF 图纸时出错：\n{error}")
+        return None
+    _remember_export_dir(path)
+    QMessageBox.information(ui.PrintPage, "导出成功", f"1:1 CAD 图纸（单位 mm）已保存至：\n{path}")
     return path
 
 

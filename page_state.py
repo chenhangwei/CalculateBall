@@ -107,11 +107,15 @@ def apply_payload(ui, payload):
 
 
 def default_filename(ui, prefix):
+    import re
     size_key, label = ("Diameter", "直径") if prefix == "Sphere" else ("Length", "长度")
     widget = getattr(ui, f"{prefix}{size_key}LineEdit", None)
     size = widget.text().strip() if widget is not None else ""
     safe = "".join(c for c in size if c.isdigit() or c == ".")
-    return f"{datafile.KIND_NAMES[prefix]}设计数据" + (f"_{label}{safe}m" if safe else "") + ".txt"
+    base = f"{datafile.KIND_NAMES[prefix]}设计数据" + (f"_{label}{safe}m" if safe else "")
+    info = hooks["get_info"]() if hooks["get_info"] else {}
+    project = re.sub(r'[<>:"/\\|?*]', "", str(info.get("project", ""))).strip()
+    return (f"{project}_{base}" if project else base) + ".txt"
 
 
 def _last_data_dir():
@@ -127,7 +131,10 @@ def _remember_data_dir(path):
 
 def save_page(ui, prefix, parent=None):
     """弹出保存对话框并写文件；返回保存路径，取消或失败返回 None。"""
+    import report_export
     parent = parent or _page(ui, prefix)
+    if report_export.ensure_project_metadata(ui, parent, action="保存计算数据") is None:
+        return None
     last_dir = _last_data_dir()
     initial = os.path.join(last_dir, default_filename(ui, prefix)) if last_dir else default_filename(ui, prefix)
     path, _ = QFileDialog.getSaveFileName(parent, "保存计算数据", initial, FILE_FILTER)
@@ -162,7 +169,11 @@ def load_path(ui, path, parent=None):
         return None
     _remember_data_dir(path)
     prefix = payload["kind"]
-    if hasattr(ui, "tabWidget"):
+    if hasattr(ui, "DesignStudioPage"):
+        if hasattr(ui, "tabWidget"):
+            ui.tabWidget.setCurrentWidget(ui.DesignStudioPage)
+        ui.DesignStudioPage.switch_type(prefix)
+    elif hasattr(ui, "tabWidget"):
         ui.tabWidget.setCurrentWidget(_page(ui, prefix))
     missing, unmatched = apply_payload(ui, payload)
     if missing or unmatched:

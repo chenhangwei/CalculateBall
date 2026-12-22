@@ -98,6 +98,206 @@ class AeroTests(unittest.TestCase):
     def test_stability_moment_ratio_increases_with_fin_area(self):
         self.assertGreater(design(tail_wetted_area=400.0)["moment_ratio"], design(tail_wetted_area=100.0)["moment_ratio"])
 
+    def test_tethered_stability_uses_tether_pivot_and_sm(self):
+        free_r = tail.design_tail_v23(
+            volume=1500.0, length=35.0, diameter=9.8, hull_surface=700.0, area_ratio_v23=0.42,
+            fin_count=4, aspect_ratio=1.0, thickness_ratio=0.15, speed=15.0, density=1.225,
+            temp_c=20.0, hull_axial_area=3.0, aoa_deg=5.0, taper_ratio=0.55, sweep_deg=42.0,
+            fin_pos_ratio=0.80,
+        )
+        tether_ok = tail.design_tail_v23(
+            volume=1500.0, length=35.0, diameter=9.8, hull_surface=700.0, area_ratio_v23=0.42,
+            fin_count=4, aspect_ratio=1.0, thickness_ratio=0.15, speed=15.0, density=1.225,
+            temp_c=20.0, hull_axial_area=3.0, aoa_deg=5.0, taper_ratio=0.55, sweep_deg=42.0,
+            fin_pos_ratio=0.80, tether_pos_ratio=0.40,
+        )
+        self.assertGreater(tether_ok["moment_ratio"], free_r["moment_ratio"])
+        self.assertEqual(free_r["level"], "bad")
+        self.assertGreater(tether_ok["sm_ratio"], 0.06)
+        self.assertEqual(tether_ok["level"], "ok")
+        self.assertEqual(tether_ok["grade"], "稳定良好")
+
+        tether_bad_aft = tail.design_tail_v23(
+            volume=1500.0, length=35.0, diameter=9.8, hull_surface=700.0, area_ratio_v23=0.42,
+            fin_count=4, aspect_ratio=1.0, thickness_ratio=0.15, speed=15.0, density=1.225,
+            temp_c=20.0, hull_axial_area=3.0, aoa_deg=5.0, taper_ratio=0.55, sweep_deg=42.0,
+            fin_pos_ratio=0.80, tether_pos_ratio=0.58,
+        )
+        self.assertEqual(tether_bad_aft["level"], "bad")
+        self.assertEqual(tether_bad_aft["grade"], "静不稳定")
+
+    def test_taper_sweep_airfoil_and_stability_grade(self):
+        r = tail.design_tail(
+            volume=1500.0, length=35.0, diameter=9.0, hull_surface=700.0, tail_wetted_area=200.0,
+            fin_count=4, aspect_ratio=1.0, thickness_ratio=0.18, speed=14.0, density=1.2,
+            temp_c=15.0, hull_axial_area=3.0, aoa_deg=6.0, taper_ratio=0.5, sweep_deg=25.0, airfoil="NACA 0018",
+        )
+        self.assertAlmostEqual(r["tip_chord"] / r["root_chord"], 0.5, places=9)
+        self.assertAlmostEqual(0.5 * (r["root_chord"] + r["tip_chord"]), r["chord"], places=9)
+        self.assertGreater(r["mac"], r["chord"])
+        self.assertIn(r["grade"], ("静不稳定", "临界偏弱", "稳定良好", "裕度充裕"))
+        self.assertGreater(r["x_np_ratio"], 0.45)
+
+        pts = tail.naca00xx_profile(0.18, 41)
+        self.assertEqual(len(pts), 41)
+        self.assertAlmostEqual(pts[0][0], 0.0, places=9)
+        self.assertAlmostEqual(pts[-1][0], 1.0, places=9)
+        max_yt = max(y for _, y in pts)
+        self.assertAlmostEqual(max_yt, 0.09, delta=0.002)
+
+        polar = tail.tail_polar(
+            volume=1500.0, length=35.0, diameter=9.0, hull_surface=700.0, tail_wetted_area=200.0,
+            fin_count=4, aspect_ratio=1.0, thickness_ratio=0.18, speed=14.0, density=1.2,
+            temp_c=15.0, hull_axial_area=3.0, taper_ratio=0.5, sweep_deg=25.0, airfoil="NACA 0018",
+        )
+        self.assertEqual(len(polar), 13)
+        zero_row = next(row for row in polar if row["aoa"] == 0.0)
+        pos_row = next(row for row in polar if row["aoa"] == 6.0)
+        self.assertAlmostEqual(zero_row["cl"], 0.0, places=6)
+        self.assertGreater(pos_row["cl"], 0.0)
+        self.assertGreater(pos_row["ld"], 0.0)
+
+    def test_v23_auto_sizing_and_wetted_area_estimation(self):
+        auto_r = tail.design_tail_v23(
+            volume=1500.0, length=35.0, diameter=9.0, hull_surface=700.0, area_ratio_v23=None,
+            fin_count=4, aspect_ratio=1.0, thickness_ratio=0.15, speed=14.0, density=1.2,
+            temp_c=15.0, hull_axial_area=3.0, aoa_deg=5.0, taper_ratio=0.5, sweep_deg=25.0, airfoil="NACA 0015",
+        )
+        self.assertTrue(auto_r["auto_sized"])
+        self.assertLessEqual(auto_r["span_to_diameter"], 0.55)
+        self.assertGreaterEqual(auto_r["span_to_diameter"], 0.25)
+        self.assertGreater(auto_r["wetted_area"], 2.0 * auto_r["planform"])
+        self.assertGreater(auto_r["volume_geo"], 0.0)
+
+        manual_r = tail.design_tail_v23(
+            volume=1500.0, length=35.0, diameter=9.0, hull_surface=700.0, area_ratio_v23=0.25,
+            fin_count=4, aspect_ratio=1.0, thickness_ratio=0.15, speed=14.0, density=1.2,
+            temp_c=15.0, hull_axial_area=3.0, aoa_deg=5.0,
+        )
+        self.assertFalse(manual_r["auto_sized"])
+        self.assertAlmostEqual(manual_r["area_ratio"], 0.25, places=9)
+        self.assertAlmostEqual(manual_r["planform"], 0.25 * (1500.0 ** (2.0 / 3.0)), places=9)
+
+    def test_x_layout_and_structure_mass_buoyancy_trim(self):
+        tubes = tail.load_tail_tubes()
+        self.assertTrue(tubes)
+        r_plus = tail.design_tail_v23(
+            1500.0, 35.0, 9.0, 700.0, 1.2, 4, 1.0, 0.15, 14.0, 1.2, 15.0, 3.0, 5.0, layout="十字型 (+)",
+        )
+        r_x = tail.design_tail_v23(
+            1500.0, 35.0, 9.0, 700.0, 1.2, 4, 1.0, 0.15, 14.0, 1.2, 15.0, 3.0, 5.0, layout="X 型 (×)",
+        )
+        r_y = tail.design_tail_v23(
+            1500.0, 35.0, 9.0, 700.0, 1.2, 3, 1.0, 0.15, 14.0, 1.2, 15.0, 3.0, 5.0, layout="倒 Y 型 (3片120°)",
+        )
+        # X型避开上下尾流有效升力斜率 +6%，倒Y型受下吊舱/缆绳局部干扰略降 4%
+        self.assertGreater(r_x["cl_fin"], r_plus["cl_fin"])
+        self.assertGreater(r_plus["cl_fin"], r_y["cl_fin"])
+        self.assertGreater(r_x["lift_area"], r_plus["lift_area"])
+        self.assertGreater(r_plus["lift_area"], r_y["lift_area"])
+        self.assertGreater(r_x["stall_deg"], r_plus["stall_deg"])
+        self.assertAlmostEqual(r_x["single_fin_load_factor"], 0.7071, places=4)
+        self.assertAlmostEqual(r_y["single_fin_load_factor"], 1.1547, places=4)
+
+        a1, a2 = 10.5, 24.5
+        tm_he = tail.tail_mass_and_trim(r_x, a1, a2, 0.25, "气囊式（充氦气）", 0.073, "前部配重（计入总重）", 0.10, 1.0)
+        tm_air = tail.tail_mass_and_trim(r_x, a1, a2, 0.25, "气囊式（充空气）", 0.073, "前部配重（计入总重）", 0.10, 1.0)
+        tm_frm = tail.tail_mass_and_trim(r_x, a1, a2, 0.25, "框架式（骨架+蒙皮）", 0.073, "前部配重（计入总重）", 0.10, 1.0)
+        tm_shift = tail.tail_mass_and_trim(r_x, a1, a2, 0.25, "气囊式（充空气）", 0.073, "设备前移配平（不加死重）", 0.10, 1.0)
+        tm_ideal = tail.tail_mass_and_trim(r_x, a1, a2, 0.25, "理想抵消（不计入总重）")
+
+        self.assertGreater(tm_he["helium_lift_kg"], 0.0)
+        self.assertEqual(tm_air["helium_lift_kg"], 0.0)
+        self.assertEqual(tm_frm["helium_lift_kg"], 0.0)
+        self.assertGreater(tm_frm["frame_mass"], 0.0)
+        # 充空气比充氦气需要更多配重，总增重更大
+        self.assertGreater(tm_air["ballast_mass"], tm_he["ballast_mass"])
+        self.assertGreater(tm_air["total_added_mass"], tm_he["total_added_mass"])
+        # 设备前移配平不增加死重，但提供参考配重
+        self.assertEqual(tm_shift["ballast_mass"], 0.0)
+        self.assertGreater(tm_shift["ref_ballast_mass"], 0.0)
+        self.assertEqual(tm_ideal["total_added_mass"], 0.0)
+
+        # 加入头锥后，头锥低头力矩显著抵消尾翼抬头力矩，所需配重与设备前移距离均明显减小
+        tm_with_nose = tail.tail_mass_and_trim(
+            r_x, a1, a2, 0.25, "气囊式（充空气）", 0.073, "前部配重（计入总重）", 0.10, 1.0,
+            nose_cone_mass=20.0, movable_payload_mass=120.0,
+        )
+        self.assertGreater(tm_with_nose["nose_moment_kgm"], 0.0)
+        self.assertLess(tm_with_nose["ballast_mass"], tm_air["ballast_mass"])
+
+    def test_realtime_trim_aoa_pendulum_and_dynamic_pressure_coupling(self):
+        r = design(aoa_deg=5.0)
+        vol, length, diam = math.pi / 6.0 * 8.0 * 8.0 * 32.0, 32.0, 8.0
+        x_cb = 13.5
+        # 加入重力摆恢复力矩后，正抬头攻角应小于无重力摆情形
+        aoa_no_pend = tail.solve_trim_aoa(
+            vol, length, diam, x_cb, 14.5, 4.0, 0.08, 0.3,
+            r["cl_fin"] * r["effective_area"], r["lever"], 2.0 * (r["k2"] - r["k1"]) * vol,
+            total_weight_kn=0.0,
+        )
+        aoa_with_pend = tail.solve_trim_aoa(
+            vol, length, diam, x_cb, 14.5, 4.0, 0.08, 0.3,
+            r["cl_fin"] * r["effective_area"], r["lever"], 2.0 * (r["k2"] - r["k1"]) * vol,
+            total_weight_kn=6.0,
+        )
+        self.assertLess(aoa_with_pend, aoa_no_pend)
+
+        # 实时气动回调应随动压变化更新攻角与升阻力
+        cb = tail.make_airship_aero_callback(
+            vol, length, diam, x_cb, 14.5, 3.0, r, total_weight_kn=6.0, manual_aoa_deg=None,
+        )
+        d_low, l_low, a_low = cb(0.05, 4.0)
+        d_high, l_high, a_high = cb(0.40, 4.0)
+        self.assertNotAlmostEqual(a_low, a_high, places=2)
+        self.assertGreater(d_low, 0.0)
+        self.assertGreater(d_high, 0.0)
+
+    def test_helium_tail_participates_in_airship_balance(self):
+        r = design(aoa_deg=5.0)
+        a1, a2 = 10.5, 24.5
+        length = a1 + a2
+        # 1. 充氦尾翼浮力 > 自重时，保留负净尾重与低头力矩，设备后移配平（payload_shift_m < 0）
+        tm_buoyant = tail.tail_mass_and_trim(
+            r, a1, a2, 0.12, "气囊式（充氦气）", 0.073, "设备前移配平（不加死重）", 0.10, 1.05,
+            nose_cone_mass=0.0, movable_payload_mass=100.0,
+        )
+        self.assertLess(tm_buoyant["net_tail_mass_kg"], 0.0)
+        self.assertLess(tm_buoyant["tail_moment_kgm"], 0.0)
+        self.assertLess(tm_buoyant["payload_shift_m"], 0.0)
+        self.assertGreater(tm_buoyant["payload_pos_ratio"], tm_buoyant["x_cb"] / length)
+
+        # 2. 充氦尾翼使全艇合成浮心后移，并减小系留拉点偏移带来的抬头配平攻角
+        x_cb_hull = 15.0
+        x_cb_comb = tail.combined_buoyancy_center(1200.0, x_cb_hull, tm_buoyant["helium_vol"], tm_buoyant["x_tail"])
+        self.assertGreater(x_cb_comb, x_cb_hull)
+        aoa_hull_cb = tail.solve_trim_aoa(
+            1200.0, length, 8.0, x_cb_hull, 16.0, 5.0, 0.08, 0.3,
+            r["cl_fin"] * r["effective_area"], r["lever"], 2.0 * (r["k2"] - r["k1"]) * 1200.0,
+        )
+        aoa_comb_cb = tail.solve_trim_aoa(
+            1200.0, length, 8.0, x_cb_comb, 16.0, 5.0, 0.08, 0.3,
+            r["cl_fin"] * r["effective_area"], r["lever"], 2.0 * (r["k2"] - r["k1"]) * 1200.0,
+        )
+        self.assertLess(aoa_comb_cb, aoa_hull_cb)
+
+        # 3. 纵向弯矩平衡：计入充氦尾翼向上集中浮力后，参与全艇剪力与弯矩静力平衡（结果随尾翼浮力变化）
+        b_no_lift = tail.hull_bending_moment_analysis(
+            length, 4.0, 0.6, 5.0, 6.0, payload_weight_kn=2.0, tail_weight_kn=0.8, nose_weight_kn=0.2, tail_lift_kn=0.0,
+        )
+        b_he_lift = tail.hull_bending_moment_analysis(
+            length, 4.0, 0.6, 5.0, 6.0, payload_weight_kn=2.0, tail_weight_kn=0.8, nose_weight_kn=0.2, tail_lift_kn=0.6,
+        )
+        self.assertNotAlmostEqual(b_he_lift["m_max_knm"], b_no_lift["m_max_knm"], places=3)
+        # 尾翼浮力恰好抵消尾翼自重时，与无尾翼重量工况完全一致
+        b_zero_tail = tail.hull_bending_moment_analysis(
+            length, 4.0, 0.6, 5.0, 6.0, payload_weight_kn=2.0, tail_weight_kn=0.0, nose_weight_kn=0.2, tail_lift_kn=0.0,
+        )
+        b_balanced_tail = tail.hull_bending_moment_analysis(
+            length, 4.0, 0.6, 5.0, 6.0, payload_weight_kn=2.0, tail_weight_kn=0.8, nose_weight_kn=0.2, tail_lift_kn=0.8,
+        )
+        self.assertAlmostEqual(b_balanced_tail["m_max_knm"], b_zero_tail["m_max_knm"], places=9)
+
 
 class TotalsTests(unittest.TestCase):
     def test_area_ratio_is_the_total_of_all_fins(self):

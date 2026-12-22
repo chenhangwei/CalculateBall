@@ -9,8 +9,9 @@ from typing import Callable, Optional
 
 from aerostat_physics import (
     KELVIN, actual_temperature, calculate_actual_air_pressure, calculate_air_pressure, calculate_altitude_loss,
-    calculate_buoyant_lift, calculate_pressure_height, calculate_temperature_effect, fill_contraction_ratio,
-    gas_cell_lift, gas_expansion_ratio, gas_molar_ratio, is_hot_air, kg_to_kn, kn_to_kg, solve_tether_equilibrium,
+    calculate_buoyant_lift, calculate_initial_helium_charge, calculate_pressure_height, calculate_temperature_effect,
+    fill_contraction_ratio, gas_cell_lift, gas_expansion_ratio, gas_molar_ratio, is_hot_air, kg_to_kn, kn_to_kg,
+    solve_tether_equilibrium,
 )
 from aerostat_wind import MODE_REF10, WindField, WindProfile, gradient_height
 
@@ -26,6 +27,24 @@ class CableSpec:
     drag_coeff: float = 1.2
     breaking_force_kn: float = 0.0   # 新缆最小破断力
     strength_factor: float = 0.8     # 接头效率 × 老化/蠕变折减
+    viv_mode: str = "none"           # "none" | "bare_viv" (涡激振动放大 1.35×) | "faired" (导流罩减阻 0.55×)
+    viv_factor: Optional[float] = None
+
+
+VIV_MODE_FACTORS = {
+    "none": 1.0,
+    "bare_viv": 1.35,
+    "faired": 0.55,
+}
+
+
+def effective_cable_cd(cable):
+    """考虑缆绳涡激振动（VIV）或导流罩（fairing）后的有效法向阻力系数。"""
+    if cable.viv_factor is not None:
+        factor = max(float(cable.viv_factor), 0.1)
+    else:
+        factor = VIV_MODE_FACTORS.get(cable.viv_mode, 1.0)
+    return max(float(cable.drag_coeff), 0.0) * factor
 
 
 @dataclass
@@ -53,7 +72,7 @@ class MooringSpec:
     """锚泊工况（地面停放）：锚泊风速单独取值，浮力按地面满充净浮力。
 
     mode "sphere"：球体由 N 根锚泊主绳沿圆周均布拉向地锚，只受拉、背风侧松弛，扫描风向取最不利；
-    mode "nose"：飞艇头锥迎风系于锚泊塔，头锥合力 = √(阻力² + (净浮力 + 气动升力)²)。
+    mode "nose"：飞艇头锥迎风系于锚泊塔，头锥仅承受水平风阻载荷 D；向上的满充净浮力与气动升力由腹下锚泊绳抵消。
     stages 从受力源头（主绳/头锥一侧）排到囊体拉点，最后一级为锚泊拉点。
     """
     wind: WindProfile
@@ -111,10 +130,41 @@ class DesignInputs:
     load_nonuniformity: float = 1.25
     pull_point_rating_kn: float = 0.0
     membrane_shapes: Optional[list] = None     # 回转椭球分段 [(赤道半径, 极半轴)]；None 时按 max_radius 的球/圆柱近似
+    membrane_profile: Optional[tuple] = None   # 通用回转体母线 (radius_fn, x_min, x_max)，供非椭球飞艇(TCOM/NPL/GNVR)主曲率膜应力
+    aero_at_q: Optional[Callable[[float, float], tuple]] = None  # 实时气动回调 (q_kpa, net_lift_kn) -> (drag_area, lift_area, aoa_deg)
     tether_stages: Optional[list] = None       # 系留绳组 [RopeStage]，从旋转连接器排到支绳1（不含主缆与拉点）
     mooring: Optional[MooringSpec] = None
     rope_strength_factor: float = 0.8          # 绳组接头效率 × 老化折减（同缆绳）
     pull_point_label: str = "系留拉点"
+    extra_gas_volume_m3: float = 0.0           # 充氦气囊尾翼内部体积（m³），0 表示充空气/框架/理想抵消
+    # Phase 2 高级结构与吊索参数（均为可选，默认保持与历史工况兼容）
+    include_hydrostatic_head: bool = False     # True 时主膜应力直接计入顶部气体静水压头 Δρ·g·2R
+    hull_length: float = 0.0                   # 飞艇总长（m），>0 时启用纵向弯矩起皱屈曲校核
+    x_tether_ratio: float = 0.45               # 系留拉点纵向位置比 x/L
+    tail_weight_kn: float = 0.0                # 尾翼自重（kN）
+    nose_weight_kn: float = 0.0                # 头锥自重（kN）
+    payload_weight_kn: float = 0.0             # 集中载荷自重（kN）
+    bridle_fore_angle_deg: Optional[float] = None  # 前吊索与竖直向夹角 α_f（°），非空时启用前后非对称吊索校核
+    bridle_aft_angle_deg: Optional[float] = None   # 后吊索与竖直向夹角 α_a（°）
+    bridle_fore_legs: int = 1
+    bridle_aft_legs: int = 1
+    # Phase 3 热平衡与副气囊风机 P-Q 参数（均为可选）
+    auto_superheat: bool = False               # True 时根据太阳辐射-对流-红外双节点热平衡自动估算昼夜过热/过冷
+    film_alpha_solar: float = 0.22
+    film_emissivity_ir: float = 0.85
+    film_transmittance_solar: float = 0.0
+    solar_irradiance_w_m2: float = 950.0
+    surface_albedo: float = 0.20
+    thermal_wind_m_s: float = 0.8              # 热平衡最不利微风风速（正午晴空微风为最大超温工况）
+    night_supercool_k: float = 0.0             # 夜间辐射过冷度（≤ 0 K；自动热平衡时自动求解）
+    fan_q_max_m3_h: Optional[float] = None     # 单台鼓风机零压最大风量 Q_max（m³/h）
+    fan_p_max_kpa: Optional[float] = None      # 单台鼓风机零流最大静压 P_max（kPa）
+    fan_count: int = 1                         # 并联工作风机台数
+    # 首次预充氦气与 40L 高压气瓶配备参数
+    bottle_water_l: float = 40.0               # 单个高压气瓶水容积（国标 40 L）
+    bottle_pressure_mpa: float = 14.0          # 满瓶充装表压（MPa，20 ℃ 标称）
+    bottle_residual_mpa: float = 0.5           # 放气后留存残压（MPa，安全规范不得放空）
+    fill_loss_pct: float = 5.0                 # 首次充气置换吹扫与管路工艺损耗余量（%）
 
     @property
     def bridle_half_angle_deg(self):
@@ -137,18 +187,25 @@ def _gas_state(inp):
 
     囊体总容积不变，氦气质量不变：氦气体积随气压降低、温度升高而膨胀，挤出副气囊内的空气（经安全阀排出）；
     氦气收缩（下降、降温、逸出）时由风机向副气囊补气，保持内压和外形。副气囊空气量 = 总容积 − 氦气体积。
+    若飞艇采用充氦尾翼（extra_gas_volume_m3 > 0），尾翼与主气囊氦气腔连通且始终保持满充，
+    尾翼氦气的膨胀与收缩一并由主艇身副气囊吸收并纳入总质量守恒与压力高度计算。
     """
     volume = inp.volume
+    v_tail = max(float(inp.extra_gas_volume_m3 or 0.0), 0.0)
+    v_total = volume + v_tail
+    tail_ratio = (v_tail / volume) if volume > 0 else 0.0
     z_abs = inp.altitude + inp.target_height
     t_hot = actual_temperature(z_abs, inp.altitude, inp.field_temp_c) + inp.temp_diff_c / 2.0
     r_fill = _clamp(inp.aux_ratio, 0.0, 0.95)
     leak = inp.surface_area * max(inp.leakage_rate, 0.0) * max(inp.stay_days, 0.0)
     t_fill = inp.field_temp_c if inp.fill_temp_c is None else inp.fill_temp_c
-    x_min = fill_contraction_ratio(inp.field_temp_c, inp.temp_diff_c, inp.fill_temp_c)
+    hot_air = is_hot_air(inp.gas_type)
+    night_sc = min(float(inp.night_supercool_k), 0.0) if not hot_air else 0.0
+    x_min = fill_contraction_ratio(inp.field_temp_c, inp.temp_diff_c, inp.fill_temp_c, night_supercool_k=night_sc)
     leak_ratio = leak / volume if volume > 0 else 0.0
     expansion = gas_expansion_ratio(inp.altitude, inp.target_height, inp.field_temp_c, inp.temp_diff_c, inp.superheat_k,
                                     inp.fill_temp_c)
-    hot_air = is_hot_air(inp.gas_type)
+    fill_rec_raw = ((v_total / expansion - v_tail) / volume) if (volume > 0 and expansion > 0) else 1.0
     notes = []
     if leak > 0 and inp.purity_decay_per_day > 0 and inp.stay_days > 0:
         notes.append("氦气逃逸率与纯度衰减同时填写，二者叠加计入末期浮力损失，可能重复；"
@@ -161,34 +218,49 @@ def _gas_state(inp):
         if inp.fill_fraction is not None:
             notes.append("已按末期充盈度反推初始充盈度，忽略所填初始充盈度")
     elif inp.fill_fraction is None:
-        # 默认：目标高度白天最热时氦气刚好充满囊体（最大浮力，且不超容）
-        fill = _clamp(1.0 / expansion, 0.01, 1.0)
+        # 默认：目标高度白天最热时氦气（含充氦尾翼膨胀）刚好充满总容积（最大浮力，且不超容）
+        fill = _clamp(fill_rec_raw, 0.01, 1.0)
     else:
         fill = _clamp(inp.fill_fraction, 0.01, 1.0)
     r_free = 1.0 - fill
     v0 = volume * fill
-    # 氦气只会逸出，不会被排出：目标高度白天最热时氦气体积超过囊体容积即为设计不可行
-    fill_target_raw = fill * expansion
+    v0_total = v0 + v_tail
+    # 氦气只会逸出，不会被排出：目标高度白天最热时总氦气体积超过（主囊+尾翼）容积即为设计不可行
+    fill_target_raw = ((v0_total * expansion - v_tail) / volume) if volume > 0 else 0.0
     alarms = []
     if fill_target_raw > 1.0 + 1e-9:
-        alarms.append(f"氦气充盈度大于 1：目标高度白天最热时氦气体积将达囊体容积的 {fill_target_raw:.3f} 倍，囊体无法容纳"
-                      f"（充盈度需 ≤ {1.0 / expansion:.3f}，或降低目标高度、减小昼夜温差与日照过热）")
+        tail_msg = f"（含充氦尾翼 {v_tail:.1f} m³ 膨胀量）" if v_tail > 1e-6 else ""
+        alarms.append(f"氦气充盈度大于 1：目标高度白天最热时主囊氦气体积将达主囊容积的 {fill_target_raw:.3f} 倍{tail_msg}，囊体无法容纳"
+                      f"（主囊充盈度需 ≤ {max(fill_rec_raw, 0.0):.3f}，或降低目标高度、减小昼夜温差与日照过热）")
 
-    def lift_kg(gas_volume_fill, purity):
-        cell = gas_cell_lift(volume, gas_volume_fill, purity / 100.0, inp.altitude, t_fill,
+    def lift_kg(gas_volume_fill_total, purity):
+        cell = gas_cell_lift(v_total, gas_volume_fill_total, purity / 100.0, inp.altitude, t_fill,
                              z_abs, t_hot, inp.superheat_k, inp.gas_type, field_temp_c=inp.field_temp_c)
         return cell["lift_kg"], cell
 
-    lift_start, cell_start = lift_kg(v0, inp.purity)
+    lift_start, cell_start = lift_kg(v0_total, inp.purity)
     # 首个高温日超容排出的氦气不会再回来，之后只有逸出
     total_mass = cell_start["retained_mass"] + cell_start["vented_mass"]
-    v_effective = v0 * cell_start["retained_mass"] / total_mass if total_mass > 0 else 0.0
+    v_effective_total = v0_total * cell_start["retained_mass"] / total_mass if total_mass > 0 else 0.0
     purity_end = max(inp.purity - max(inp.purity_decay_per_day, 0.0) * max(inp.stay_days, 0.0), 0.0)
-    lift_end, cell_end = lift_kg(max(v_effective - leak, 0.0), purity_end)
+    lift_end, cell_end = lift_kg(max(v_effective_total - leak, 0.0), purity_end)
     governing = lift_end if inp.stay_days > 0 else lift_start
     cell_gov = cell_end if inp.stay_days > 0 else cell_start
 
-    # 毛浮力逐项分解（kg）：场地总浮升力 + 各项变化 = 设计毛浮力。氦气浮力只取决于氦气质量，高度、气温只通过排气影响它
+    # 夜间辐射过冷浮力损失：T_gas < T_amb 时氦气体积收缩导致排开空气质量减小
+    t_target_night_amb_k = actual_temperature(z_abs, inp.altitude, inp.field_temp_c) - inp.temp_diff_c / 2.0 + KELVIN
+    p_gov = _clamp((purity_end if inp.stay_days > 0 else inp.purity) / 100.0, 1e-6, 1.0)
+    mix_gov = p_gov * gas_molar_ratio(inp.gas_type) + 1.0 - p_gov
+    if not hot_air and night_sc < 0.0 and t_target_night_amb_k > 0.0 and mix_gov > 0.0:
+        night_sc_loss_kg = min(
+            (cell_gov["retained_mass"] / mix_gov) * (-night_sc / t_target_night_amb_k),
+            governing,
+        )
+    else:
+        night_sc_loss_kg = 0.0
+    governing_effective = max(governing - night_sc_loss_kg, 0.0)
+
+    # 毛浮力逐项分解（kg）：场地总浮升力 + 各项变化 = 设计毛浮力。氦气浮力只取决于氦气质量，高度、气温只通过排气与过冷影响它
     sh_ref = inp.superheat_k if hot_air else 0.0
     field_total = calculate_buoyant_lift(volume, inp.altitude, inp.gas_type, inp.field_temp_c, sh_ref, inp.purity)
     unit_lift = field_total / volume if volume > 0 else 0.0
@@ -200,59 +272,73 @@ def _gas_state(inp):
         lift_factor = max((t_air_k + inp.superheat_k) / (t_air_k * mixture) - 1.0, 0.0) if t_air_k > 0 else 0.0
     else:
         lift_factor = max(1.0 / mixture - 1.0, 0.0)
-    lift_filled = (cell_start["retained_mass"] + cell_start["vented_mass"]) * lift_factor
+    lift_filled_total = (cell_start["retained_mass"] + cell_start["vented_mass"]) * lift_factor
+    main_frac0 = (v0 / v0_total) if v0_total > 0 else 1.0
+    lift_filled_main = lift_filled_total * main_frac0
+    lift_filled_tail = lift_filled_total - lift_filled_main
     lift_steps = [("fill", "未充满容积", fill * field_total - field_total),
-                  ("fill_temp", "充装温度", lift_filled - fill * field_total),
-                  ("vent", "高温膨胀排气", lift_start - lift_filled)]
+                  ("fill_temp", "充装温度", lift_filled_main - fill * field_total)]
+    if v_tail > 1e-6:
+        lift_steps.append(("tail", "充氦尾翼浮力", lift_filled_tail))
+    lift_steps.append(("vent", "高温膨胀排气", lift_start - lift_filled_total))
     if inp.stay_days > 0:
-        lift_leak, _ = lift_kg(max(v_effective - leak, 0.0), inp.purity)
+        lift_leak, _ = lift_kg(max(v_effective_total - leak, 0.0), inp.purity)
         lift_steps += [("leak", "氦气逸出", lift_leak - lift_start), ("purity", "纯度衰减", lift_end - lift_leak)]
+    if night_sc_loss_kg > 1e-6:
+        lift_steps.append(("supercool", "夜间辐射过冷", -night_sc_loss_kg))
 
-    # 副气囊容积严格取用户输入的比例；滞空末期、夜间最冷时需容纳氦气收缩、排氦与逸出让出的体积
+    # 副气囊容积严格取用户输入的比例；滞空末期、夜间最冷时需容纳（主囊+尾翼）氦气收缩、排氦与逸出让出的体积
     r_cap = _clamp(r_fill, 0.0, 0.95) if volume > 0 else 0.0
-    r_required = 1.0 - (v_effective / volume if volume > 0 else 0.0) * x_min + leak_ratio
+    v_night_main = v_effective_total * x_min - v_tail - leak
+    r_required = (1.0 - v_night_main / volume) if volume > 0 else 0.0
     if r_fill < r_free - 1e-9:
         alarms.append(f"副气囊比例 {r_fill:.3f} 必须大于（1 − 充盈度）= {r_free:.3f}：副气囊装不下充装时的空余体积"
                       "（请增大副气囊比例或提高充盈度）")
     if r_required > r_cap + 1e-9:
-        notes.append(f"副气囊容积不足：滞空末期夜间需容纳总容积的 {r_required:.3f}，当前 {r_cap:.3f}，"
+        notes.append(f"副气囊容积不足：滞空末期夜间需容纳主囊容积的 {r_required:.3f}，当前 {r_cap:.3f}，"
                      "囊体将失去饱满度，请增大副气囊比例或减少逸出")
 
     aux_area, aux_height = inp.aux_geometry(r_cap)
 
-    # 各工况下氦气与副气囊空气的体积：总容积不变，氦气体积随气压、气温变化，空气 = 总容积 − 氦气
+    # 各工况下主囊内氦气与副气囊空气的体积：充氦尾翼始终满充 v_tail，膨胀/收缩均反映在主囊内
     p_field = calculate_air_pressure(inp.altitude)
     p_target = calculate_actual_air_pressure(z_abs, inp.altitude, inp.field_temp_c)
     t_fill_k = t_fill + KELVIN
-    t_target_cold_k = actual_temperature(z_abs, inp.altitude, inp.field_temp_c) - inp.temp_diff_c / 2.0 + KELVIN
-    v_left = max(v_effective - leak, 0.0)
+    t_target_cold_k = max(t_target_night_amb_k + night_sc, 1.0)
+    v_left_total = max(v_effective_total - leak, 0.0)
     capacity = r_cap * volume
 
-    def volume_state(key, label, helium):
-        helium = _clamp(helium, 0.0, volume)
+    def volume_state(key, label, helium_main):
+        helium = _clamp(helium_main, 0.0, volume)
         return {"key": key, "label": label, "helium": helium, "air": volume - helium,
                 "fill": helium / volume if volume > 0 else 0.0, "fits": volume - helium <= capacity + 1e-9}
 
     after = "（滞空末期）" if inp.stay_days > 0 else ""
-    volume_states = [volume_state("fill", "充装（场地）", v0),
-                     volume_state("hot", "目标高度·白天最热", v0 * expansion),
-                     volume_state("cold", "目标高度·夜间最冷", v_effective * p_field / p_target * t_target_cold_k / t_fill_k),
-                     volume_state("night", "地面·夜间最冷" + after, v_effective * x_min - leak)]
+    volume_states = [
+        volume_state("fill", "充装（场地）", v0),
+        volume_state("hot", "目标高度·白天最热", v0_total * expansion - v_tail),
+        volume_state("cold", "目标高度·夜间最冷", v_effective_total * p_field / p_target * t_target_cold_k / t_fill_k - v_tail),
+        volume_state("night", "地面·夜间最冷" + after, v_night_main),
+    ]
     if inp.stay_days > 0:
-        volume_states.append(volume_state("hot_end", "目标高度·白天最热（滞空末期）", v_left * expansion))
-    fill_target = min(fill_target_raw, 1.0)
+        volume_states.append(volume_state("hot_end", "目标高度·白天最热（滞空末期）", v_left_total * expansion - v_tail))
+    fill_target = min(max(fill_target_raw, 0.0), 1.0)
     air_ground = (1.0 - fill) * volume
     air_target = (1.0 - fill_target) * volume
     exchange = max(air_ground - air_target, 0.0)
     climb_time_min = inp.target_height / inp.climb_speed / 60.0 if inp.climb_speed > 0 and inp.target_height > 0 else 0.0
-    fill_end = max(v_effective / volume - leak_ratio, 0.0) if volume > 0 else 0.0
+    fill_end = max((v_effective_total - v_tail - leak) / volume, 0.0) if volume > 0 else 0.0
+    fill_target_end_raw = ((v_left_total * expansion - v_tail) / volume) if volume > 0 else 0.0
+    tail_share_gov = min(v_tail / v_effective_total, 1.0) if (v_tail > 0 and v_effective_total > 0) else 0.0
+    tail_lift_kg = governing_effective * tail_share_gov
+    hull_lift_kg = governing_effective - tail_lift_kg
     return {
         "fill_end": fill_end,
         "alarms": alarms,
         "fill_target_raw": fill_target_raw,
-        "fill_target_end_raw": fill_end * expansion,
-        "fill_target_end": min(fill_end * expansion, 1.0),
-        "fill_recommended": min(1.0 / expansion, 1.0) if expansion > 0 else 1.0,
+        "fill_target_end_raw": fill_target_end_raw,
+        "fill_target_end": min(max(fill_target_end_raw, 0.0), 1.0),
+        "fill_recommended": _clamp(fill_rec_raw, 0.01, 1.0) if expansion > 0 else 1.0,
         "aux_air_cold": max(r_required, 0.0) * volume,
         "aux_flow_m3_min": exchange / climb_time_min if climb_time_min > 0 else 0.0,
         "fill_target": fill_target,
@@ -268,19 +354,26 @@ def _gas_state(inp):
         "aux_height": aux_height,
         "aux_mass": aux_area * inp.aux_unit_weight,
         "initial_gas_volume": v0,
+        "tail_gas_volume": v_tail,
+        "total_initial_gas_volume": v0_total,
         "expansion_ratio": expansion,
         "leak_volume": leak,
         "purity_end": purity_end,
         "lift_start_kg": lift_start,
         "lift_end_kg": lift_end,
-        "lift_governing_kg": governing,
+        "night_supercool_k": night_sc,
+        "night_supercool_lift_loss_kg": night_sc_loss_kg,
+        "hull_lift_governing_kg": hull_lift_kg,
+        "tail_lift_kg": tail_lift_kg,
+        "lift_governing_kg": governing_effective,
         "lift_steps": lift_steps,
         "volume_states": volume_states,
         "gas_volume_target": cell_gov["gas_volume"],
         "vented": cell_gov["vented"],
         "vented_mass_kg": cell_gov["vented_mass"],
         "pressure_height": calculate_pressure_height(inp.altitude, inp.field_temp_c, inp.temp_diff_c,
-                                                     inp.superheat_k, r_free, fill_temp_c=inp.fill_temp_c),
+                                                     inp.superheat_k, r_free, fill_temp_c=inp.fill_temp_c,
+                                                     extra_ratio=tail_ratio),
         "field_total_lift_kg": field_total,
         "unit_lift_kg_m3": unit_lift,
         "temp_effect_kg": temp_effect,
@@ -324,8 +417,57 @@ def membrane_stress(equatorial, polar, pressure, samples=721):
     return {"max": best, "where": place, "hoop_min": hoop_min, "meridional": meridional_equator, "hoop": hoop_equator}
 
 
+def revolution_membrane_stress(radius_fn, x_min, x_max, pressure, samples=241):
+    """任意光滑回转体母线 r(x) 在均匀内压 p 下的薄膜应力（主曲率半径法）。
+
+    R2 = r·√(1 + r'²)，1/R1 = -r'' / (1 + r'²)^(3/2)（凸面 r'' ≤ 0，圆柱段 r'' = 0 → R2/R1 = 0）。
+    N_φ = p·R2/2，N_θ = N_φ·(2 - R2/R1)。
+    """
+    length = float(x_max) - float(x_min)
+    if length <= 1e-9 or pressure <= 0.0:
+        return {"max": 0.0, "where": "最大截面", "hoop_min": 0.0}
+    margin = 0.02 * length
+    xa, xb = x_min + margin, x_max - margin
+    h = max(length * 2e-3, 1e-4)
+    best = 0.0
+    hoop_min = math.inf
+    best_x = 0.5 * (xa + xb)
+    for i in range(samples):
+        x = xa + (xb - xa) * i / (samples - 1)
+        r = radius_fn(x)
+        if r <= 1e-9:
+            continue
+        rm = radius_fn(max(x_min, x - h))
+        rp = radius_fn(min(x_max, x + h))
+        dx1 = x - max(x_min, x - h)
+        dx2 = min(x_max, x + h) - x
+        if dx1 <= 1e-9 or dx2 <= 1e-9:
+            continue
+        dr = (rp - rm) / (dx1 + dx2)
+        d2r = 2.0 * ((rp - r) / dx2 - (r - rm) / dx1) / (dx1 + dx2)
+        # 仅在曲率连续区计入二阶导，防止分段拼接处奇异跳变
+        inv_r1 = max(-d2r, 0.0) / ((1.0 + dr * dr) ** 1.5)
+        r2 = r * math.sqrt(1.0 + dr * dr)
+        ratio = min(r2 * inv_r1, 2.5)
+        n_phi = pressure * r2 / 2.0
+        n_theta = n_phi * (2.0 - ratio)
+        hoop_min = min(hoop_min, n_theta)
+        local_max = max(n_phi, n_theta)
+        if local_max > best:
+            best = local_max
+            best_x = x
+    if hoop_min is math.inf:
+        hoop_min = 0.0
+    rel = (best_x - x_min) / length
+    where = "前部" if rel < 0.35 else ("后部" if rel > 0.65 else "中部最大截面")
+    return {"max": best, "where": where, "hoop_min": hoop_min}
+
+
 def _film_stress_kn_per_m(inp, overpressure_kpa):
-    """膜应力（kN/m）：有椭球分段时取各段薄膜理论最大值；否则球体 Δp·R/2、艇身环向 Δp·r（偏保守）。"""
+    """膜应力（kN/m）：非椭球回转母线按主曲率数值求解；椭球分段取薄膜理论最大值；否则球体 Δp·R/2、艇身 Δp·r。"""
+    if inp.membrane_profile is not None:
+        r_fn, x_min, x_max = inp.membrane_profile
+        return revolution_membrane_stress(r_fn, x_min, x_max, overpressure_kpa)["max"]
     if inp.membrane_shapes:
         return max(membrane_stress(a, b, overpressure_kpa)["max"] for a, b in inp.membrane_shapes)
     if inp.shape == "sphere":
@@ -333,8 +475,77 @@ def _film_stress_kn_per_m(inp, overpressure_kpa):
     return overpressure_kpa * inp.max_radius
 
 
+def hydrostatic_pressure_head_kpa(inp):
+    """浮空器内部轻质气体自底至顶的静水压头 Δp_head = (ρ_air - ρ_gas)·g·(2R) / 1000（kPa）。"""
+    z_abs = inp.altitude + inp.target_height
+    t_cold = inp.field_temp_c - inp.temp_diff_c / 2.0
+    t_alt = actual_temperature(z_abs, inp.altitude, t_cold)
+    superheat = inp.superheat_k if is_hot_air(inp.gas_type) else 0.0
+    unit_lift_kg_m3 = calculate_buoyant_lift(1.0, z_abs, inp.gas_type, t_alt, superheat, inp.purity)
+    return max(unit_lift_kg_m3, 0.0) * kg_to_kn(1.0) * (2.0 * max(inp.max_radius, 0.0))
+
+
+def fore_aft_bridle_loads(total_tension_kn, tether_angle_deg, fore_angle_deg, aft_angle_deg,
+                          fore_legs=1, aft_legs=1, nonuniformity=1.25):
+    """飞艇前后非对称吊索（Bridle）静力平衡分解。
+
+    参数：
+        total_tension_kn: 汇合点主系留缆拉力 T（kN）
+        tether_angle_deg: 汇合点主缆与水平面夹角 γ（°，90° 表示无风竖直，风大时减小）
+        fore_angle_deg: 前吊索与竖直向夹角 α_f（°，向艇头偏斜）
+        aft_angle_deg: 后吊索与竖直向夹角 α_a（°，向艇尾偏斜）
+    力学原理：
+        无风时前后吊索按 sin(α_a):sin(α_f) 分配；随风速增大 γ 减小，后吊索受力递增、前吊索卸载；
+        当 γ ≤ 90° - α_a 时前吊索彻底松弛（T_fore = 0），后吊索独自承担全部主缆拉力 T。
+    """
+    t = max(float(total_tension_kn), 0.0)
+    gamma = math.radians(_clamp(float(tether_angle_deg), 1.0, 90.0))
+    af = math.radians(_clamp(float(fore_angle_deg), 1.0, 80.0))
+    aa = math.radians(_clamp(float(aft_angle_deg), 1.0, 80.0))
+    denom = math.sin(af + aa)
+    n_f = max(int(fore_legs), 1)
+    n_a = max(int(aft_legs), 1)
+    k = max(float(nonuniformity), 1.0)
+
+    if denom <= 1e-9 or t <= 1e-12:
+        return {
+            "fore_total_kn": 0.0, "aft_total_kn": 0.0,
+            "fore_leg_kn": 0.0, "aft_leg_kn": 0.0,
+            "fore_slack": True, "aft_slack": True,
+            "max_leg_kn": 0.0, "asymmetry_ratio": 1.0,
+        }
+
+    # 平衡方程：-Tf*sin(af) + Ta*sin(aa) = T*cos(gamma); Tf*cos(af) + Ta*cos(aa) = T*sin(gamma)
+    tf_raw = -t * math.cos(gamma + aa) / denom
+    ta_raw = t * math.cos(gamma - af) / denom
+    fore_slack = tf_raw <= 1e-12
+    aft_slack = ta_raw <= 1e-12
+    if fore_slack and not aft_slack:
+        tf, ta = 0.0, t
+    elif aft_slack and not fore_slack:
+        tf, ta = t, 0.0
+    else:
+        tf, ta = max(tf_raw, 0.0), max(ta_raw, 0.0)
+
+    fore_leg = (tf / n_f) * (k if n_f > 1 else 1.0)
+    aft_leg = (ta / n_a) * (k if n_a > 1 else 1.0)
+    max_leg = max(fore_leg, aft_leg)
+    sym_ref = t / (n_f + n_a)
+    asym = (max_leg / sym_ref) if sym_ref > 1e-12 else 1.0
+    return {
+        "fore_total_kn": tf,
+        "aft_total_kn": ta,
+        "fore_leg_kn": fore_leg,
+        "aft_leg_kn": aft_leg,
+        "fore_slack": fore_slack,
+        "aft_slack": aft_slack,
+        "max_leg_kn": max_leg,
+        "asymmetry_ratio": asym,
+    }
+
+
 def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, compute_deficit=True,
-                   auto_overpressure_kpa=None, fixed_length=None):
+                   auto_overpressure_kpa=None, fixed_length=None, tail_lift_kn=0.0):
     """单一风工况评估。wind：WindField；working 决定判据（工作：拖地即不合格；生存：拖地仅提示）。
 
     fixed_length 给定时（生存风）：缆绳长度不变，浮空器被风压低到缆长刚好够到的高度，
@@ -344,13 +555,20 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
     cable = inp.cable
     req = inp.requirements
     w_kn_m = kg_to_kn(cable.unit_weight_kg_m)
+    cd_cable = effective_cable_cd(cable)
+
+    def aero_areas(q_body, extra_lift=0.0):
+        if inp.aero_at_q is not None:
+            return inp.aero_at_q(q_body, static_net_kn + extra_lift)
+        return inp.drag_area, inp.lift_area, None
 
     def solve(pressure_at, scale, extra_lift=0.0, height=None, n=segments):
         hh = h if height is None else height
         q_body = pressure_at(hh) * scale
+        d_area, l_area, _ = aero_areas(q_body, extra_lift)
         return solve_tether_equilibrium(
-            static_net_kn + extra_lift + inp.lift_area * q_body, inp.drag_area * q_body,
-            lambda z: pressure_at(z), cable.diameter_m, w_kn_m, hh, cable.drag_coeff, n)
+            static_net_kn + extra_lift + l_area * q_body, d_area * q_body,
+            lambda z: pressure_at(z), cable.diameter_m, w_kn_m, hh, cd_cable, n)
 
     blown_down = False
     if fixed_length is not None and static_net_kn > 0:
@@ -372,6 +590,7 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
                 h = lo
     q_t = wind.pressure(h)
     beta_t = wind.gust(h)
+    d_area_t, l_area_t, trim_aoa_t = aero_areas(q_t)
 
     mean = solve(wind.pressure, 1.0)
     peak = solve(wind.peak_pressure, 1.0)
@@ -393,7 +612,7 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
     if not mean["flyable"]:
         deficit = lift_deficit() if compute_deficit else None
         hint = f"，需增加净浮力约 {kn_to_kg(deficit):.0f} kgf" if deficit is not None else ""
-        overweight = static_net_kn + inp.lift_area * q_t <= 0
+        overweight = static_net_kn + l_area_t * q_t <= 0
         text = ("超重：净浮力为负" if overweight else "缆绳底部拖地：浮力不足以将缆绳悬空至目标高度") + hint
         (failures if working else warnings).append(text)
     else:
@@ -416,17 +635,27 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
     if cable_sf is not None and cable_sf < req_sf:
         failures.append(f"主系留缆安全系数 {cable_sf:.2f} 小于要求 {req_sf:g}")
 
-    # 膜材与超压：运行超压 ≥ k × 阵风动压，否则迎风面凹陷
+    # 膜材与超压：运行超压 ≥ k × 阵风动压，否则迎风面凹陷；同时计算囊体顶部气体静水压头 Δρ·g·2R
     q_peak_body = beta_t * q_t
     p_required = req.overpressure_k * q_peak_body
     p_operating = inp.overpressure_kpa if inp.overpressure_kpa is not None else (
         p_required if working else auto_overpressure_kpa)
-    film = {"required_kpa": p_required, "operating_kpa": p_operating, "stress": None, "sf": None, "strength": None}
+    head_kpa = hydrostatic_pressure_head_kpa(inp)
+    film = {
+        "required_kpa": p_required, "operating_kpa": p_operating,
+        "hydrostatic_head_kpa": head_kpa,
+        "top_overpressure_kpa": (p_operating + head_kpa) if p_operating is not None else None,
+        "stress": None, "top_stress": None, "sf": None, "top_sf": None, "strength": None,
+    }
     if p_operating is not None and p_operating + 1e-12 < p_required:
         (failures if working else warnings).append(
             f"运行超压 {p_operating * 1000:.0f} Pa 小于所需 {p_required * 1000:.0f} Pa，迎风面有凹陷风险")
     if p_operating is not None:
-        film["stress"] = _film_stress_kn_per_m(inp, p_operating)
+        p_top = p_operating + head_kpa
+        base_stress = _film_stress_kn_per_m(inp, p_operating)
+        top_stress = _film_stress_kn_per_m(inp, p_top)
+        film["top_stress"] = top_stress
+        film["stress"] = top_stress if inp.include_hydrostatic_head else base_stress
         if inp.membrane_shapes:
             hoops = [membrane_stress(a, b, p_operating)["hoop_min"] for a, b in inp.membrane_shapes]
             if min(hoops) < -1e-12:
@@ -434,8 +663,54 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
         if inp.film_strength_n5cm > 0:
             film["strength"] = inp.film_strength_n5cm * FILM_N_PER_5CM_TO_KN_PER_M * inp.seam_efficiency
             film["sf"] = film["strength"] / film["stress"] if film["stress"] > 0 else None
-            if film["sf"] is not None and film["sf"] < req_sf_film(req, working):
-                failures.append(f"膜材安全系数 {film['sf']:.2f} 小于要求 {req_sf_film(req, working):g}")
+            film["top_sf"] = film["strength"] / top_stress if top_stress > 0 else None
+            req_film = req_sf_film(req, working)
+            if film["sf"] is not None and film["sf"] < req_film:
+                failures.append(f"膜材安全系数 {film['sf']:.2f} 小于要求 {req_film:g}")
+            elif not inp.include_hydrostatic_head and film["top_sf"] is not None and film["top_sf"] < req_film:
+                warnings.append(
+                    f"计入顶部气体静水压头 +{head_kpa * 1000:.0f} Pa 后，囊顶膜材安全系数降至 {film['top_sf']:.2f}（要求 {req_film:g}）"
+                )
+
+    # 飞艇纵向弯矩与起皱屈曲校核
+    bending = None
+    if inp.shape == "airship" and inp.hull_length > 0 and p_operating is not None:
+        from aerostat_tail import hull_bending_moment_analysis
+        bending = hull_bending_moment_analysis(
+            inp.hull_length, inp.max_radius, p_operating, static_net_kn, top_peak,
+            aero_lift_kn=l_area_t * q_peak_body, x_tether_ratio=inp.x_tether_ratio,
+            payload_weight_kn=inp.payload_weight_kn, tail_weight_kn=inp.tail_weight_kn,
+            nose_weight_kn=inp.nose_weight_kn, tail_lift_kn=tail_lift_kn,
+        )
+        w_sf = bending["wrinkle_sf"]
+        if w_sf is not None:
+            if w_sf < 1.0:
+                (failures if working else warnings).append(
+                    f"囊体纵向弯矩 {bending['m_max_knm']:.1f} kN·m 超过临界抗弯承载力 {bending['m_crit_knm']:.1f} kN·m"
+                    f"（起皱安全系数 {w_sf:.2f} < 1.0），存在折弯起皱风险，需提高内压或增大径长比"
+                )
+            elif working and w_sf < 1.5:
+                warnings.append(
+                    f"囊体纵向起皱安全系数偏低（{w_sf:.2f} < 1.5，最大弯矩 {bending['m_max_knm']:.1f} kN·m），建议提高工作超压"
+                )
+
+    # 前后非对称吊索分配（可选）
+    bridle_asym = None
+    if inp.bridle_fore_angle_deg is not None and inp.bridle_aft_angle_deg is not None:
+        top_angle = peak.get("top_angle_deg")
+        if top_angle is None:
+            v_top = max(static_net_kn + l_area_t * q_peak_body, 0.0)
+            h_top = max(d_area_t * q_peak_body, 0.0)
+            top_angle = math.degrees(math.atan2(v_top, h_top)) if (v_top + h_top) > 1e-9 else 90.0
+        bridle_asym = fore_aft_bridle_loads(
+            top_peak, top_angle, inp.bridle_fore_angle_deg, inp.bridle_aft_angle_deg,
+            inp.bridle_fore_legs, inp.bridle_aft_legs, inp.load_nonuniformity,
+        )
+        if bridle_asym["fore_slack"]:
+            warnings.append(
+                f"强风下前吊索松弛卸载，后吊索承担全部主缆拉力 {bridle_asym['aft_total_kn']:.2f} kN"
+                f"（非对称倍率 {bridle_asym['asymmetry_ratio']:.2f}×）"
+            )
 
     pull = {"load": None, "sf": None}
     stages = list(inp.tether_stages or [])
@@ -464,11 +739,15 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
         "peak": peak,
         "height": h,
         "blown_down": blown_down,
-        "body_drag": inp.drag_area * q_t,
-        "aero_lift": inp.lift_area * q_t,
+        "trim_aoa_deg": trim_aoa_t,
+        "body_drag": d_area_t * q_t,
+        "aero_lift": l_area_t * q_t,
         "peak_tension": peak_tension,
         "cable_sf": cable_sf,
+        "cable_cd_eff": cd_cable,
         "film": film,
+        "bending": bending,
+        "bridle_asym": bridle_asym,
         "pull": pull,
         "ropes": rope_rows,
         "lift_deficit": deficit,
@@ -583,10 +862,11 @@ def anchor_line_tensions(drag_kn, lift_kn, count, elevation_deg, wind_dir_deg=0.
 
 
 def ground_full_lift_kg(inp):
-    """锚泊浮力：地面满充（氦气占满全部容积）、夜间最低气温（空气密度最大）时的毛浮力，kg。"""
+    """锚泊浮力：地面满充（主气囊 + 充氦尾翼占满全部容积）、夜间最低气温（空气密度最大）时的毛浮力，kg。"""
     t_cold = inp.field_temp_c - inp.temp_diff_c / 2.0
     superheat = inp.superheat_k if is_hot_air(inp.gas_type) else 0.0
-    return calculate_buoyant_lift(inp.volume, inp.altitude, inp.gas_type, t_cold, superheat, inp.purity)
+    total_vol = inp.volume + max(float(inp.extra_gas_volume_m3 or 0.0), 0.0)
+    return calculate_buoyant_lift(total_vol, inp.altitude, inp.gas_type, t_cold, superheat, inp.purity)
 
 
 def evaluate_mooring(inp, mass_total_kg):
@@ -601,8 +881,12 @@ def evaluate_mooring(inp, mass_total_kg):
     q_peak = q * beta
     gross_kg = ground_full_lift_kg(inp)
     net_lift = kg_to_kn(gross_kg - mass_total_kg)
-    drag = inp.drag_area * q_peak
-    aero = inp.lift_area * q_peak
+    if inp.aero_at_q is not None:
+        m_drag_area, m_lift_area, _ = inp.aero_at_q(q_peak, max(net_lift, 0.0))
+    else:
+        m_drag_area, m_lift_area = inp.drag_area, inp.lift_area
+    drag = m_drag_area * q_peak
+    aero = m_lift_area * q_peak
     stages = list(spec.stages or [])
     failures, warnings = [], []
     result = {"speed_10": spec.wind.speed(10.0), "speed": spec.wind.speed(z), "height": z, "pressure_kpa": q,
@@ -641,9 +925,9 @@ def evaluate_mooring(inp, mass_total_kg):
                                         inp.rope_strength_factor, req.survival_sf, req.survival_sf,
                                         parent_count=count, prefix_text="锚泊工况：")
     else:
-        resultant = math.hypot(drag, vertical)
-        result.update(resultant=resultant, main_tension=resultant)
-        rows, fails = staged_rope_loads(resultant, stages, inp.bridle_half_angle_deg, inp.load_nonuniformity,
+        # 飞艇头锥迎风锚泊于锚泊塔：头锥仅承受水平风阻载荷；向上的满充净浮力与气动升力由腹下锚泊绳抵消
+        result.update(resultant=drag, main_tension=drag, vertical_tie_down=vertical)
+        rows, fails = staged_rope_loads(drag, stages, inp.bridle_half_angle_deg, inp.load_nonuniformity,
                                         inp.rope_strength_factor, req.survival_sf, req.survival_sf,
                                         parent_count=1, prefix_text="锚泊工况：")
     failures += fails
@@ -708,11 +992,124 @@ def wind_sweep(inp, result, speeds_10):
     return rows
 
 
+def evaluate_ballonet_fan(volume_m3, altitude_m, target_height_m, operating_overpressure_kpa,
+                          descent_speed_m_s=1.0, fan_q_max_m3_h=None, fan_p_max_kpa=None, fan_count=1,
+                          cloud_cooling_q_m3_h=0.0):
+    """副气囊风机 P-Q 特性与最大安全下降速度校核（含过云骤冷热收缩补气需求）。
+
+    下降时大气压随高度降低而升高，囊内升力气体被压缩，需要副气囊鼓风机以速率：
+        Q_req_descent = V · (1/p · |dp/dz|) · v_d
+    向副气囊补气以维持运行内压 p_op 不失压；同时校核正午过云骤冷引发的热收缩补气需求 Q_req_cooling。
+    离心风机抛物线 P-Q 特性：Q_avail(p_op) = n · Q_max · √(max(0, 1 - p_op / P_max))。
+    """
+    vol = max(float(volume_m3), 0.0)
+    z_top = max(float(altitude_m) + float(target_height_m), 0.0)
+    dz = 10.0
+    p_lo = calculate_air_pressure(max(z_top - dz, 0.0))
+    p_hi = calculate_air_pressure(z_top + dz)
+    p_mid = max(calculate_air_pressure(z_top), 1e-6)
+    rel_dp_dz = max((p_lo - p_hi) / ((2.0 * dz if z_top >= dz else z_top + dz) * p_mid), 0.0)
+
+    v_d = max(float(descent_speed_m_s), 0.0)
+    q_req_descent_m3_h = vol * rel_dp_dz * v_d * 3600.0
+    q_req_cooling_m3_h = max(float(cloud_cooling_q_m3_h or 0.0), 0.0)
+    q_req_m3_h = max(q_req_descent_m3_h, q_req_cooling_m3_h)
+    q_req_combined_m3_h = q_req_descent_m3_h + q_req_cooling_m3_h
+    p_op = max(float(operating_overpressure_kpa or 0.0), 0.0)
+    n_fan = max(int(fan_count or 1), 1)
+
+    rec_p_max = max(p_op * 1.6, 0.8)
+    # 推荐工作点取 P_op / P_max ≈ 0.625，此时 √(1 - 0.625) ≈ 0.612，留 1.25× 裕度
+    rec_q_max = (q_req_m3_h * 1.25) / (n_fan * math.sqrt(max(1.0 - p_op / rec_p_max, 0.1))) if q_req_m3_h > 0 else 0.0
+
+    if fan_q_max_m3_h is None or fan_p_max_kpa is None or fan_q_max_m3_h <= 0 or fan_p_max_kpa <= 0:
+        return {
+            "q_req_m3_h": q_req_m3_h,
+            "q_req_descent_m3_h": q_req_descent_m3_h,
+            "q_req_cooling_m3_h": q_req_cooling_m3_h,
+            "q_req_combined_m3_h": q_req_combined_m3_h,
+            "q_avail_m3_h": None,
+            "operating_kpa": p_op,
+            "max_safe_descent_m_s": None,
+            "fan_ok": None,
+            "recommended_q_max_m3_h": rec_q_max,
+            "recommended_p_max_kpa": rec_p_max,
+            "fan_count": n_fan,
+        }
+
+    p_max = float(fan_p_max_kpa)
+    q_max = float(fan_q_max_m3_h)
+    if p_op >= p_max:
+        q_avail_m3_h = 0.0
+    else:
+        q_avail_m3_h = n_fan * q_max * math.sqrt(1.0 - p_op / p_max)
+
+    denom = vol * rel_dp_dz * 3600.0
+    max_safe_v = (q_avail_m3_h / denom) if denom > 1e-12 else math.inf
+    fan_ok = (p_max > p_op) and (q_avail_m3_h + 1e-9 >= q_req_m3_h)
+    return {
+        "q_req_m3_h": q_req_m3_h,
+        "q_req_descent_m3_h": q_req_descent_m3_h,
+        "q_req_cooling_m3_h": q_req_cooling_m3_h,
+        "q_req_combined_m3_h": q_req_combined_m3_h,
+        "q_avail_m3_h": q_avail_m3_h,
+        "operating_kpa": p_op,
+        "max_safe_descent_m_s": max_safe_v,
+        "fan_ok": fan_ok,
+        "recommended_q_max_m3_h": rec_q_max,
+        "recommended_p_max_kpa": rec_p_max,
+        "fan_count": n_fan,
+    }
+
+
+def resolve_thermal_state(inp):
+    """按太阳辐射—对流—红外双区双节点热平衡求解昼夜过热/过冷状态（微风最不利工况）。
+
+    未开启 auto_superheat 或为热空气时返回 None。
+    """
+    if not inp.auto_superheat or is_hot_air(inp.gas_type):
+        return None
+    from aerostat_thermal import estimate_diurnal_thermal
+    z_abs = inp.altitude + inp.target_height
+    t_alt_mid = actual_temperature(z_abs, inp.altitude, inp.field_temp_c)
+    t_alt_day = t_alt_mid + inp.temp_diff_c / 2.0
+    t_alt_night = t_alt_mid - inp.temp_diff_c / 2.0
+    return estimate_diurnal_thermal(
+        volume_m3=inp.volume,
+        surface_area_m2=inp.surface_area,
+        char_diameter_m=2.0 * inp.max_radius,
+        day_ambient_temp_c=t_alt_day,
+        night_ambient_temp_c=t_alt_night,
+        thermal_wind_m_s=inp.thermal_wind_m_s,
+        altitude_m=z_abs,
+        solar_irradiance_w_m2=inp.solar_irradiance_w_m2,
+        alpha_solar=inp.film_alpha_solar,
+        emissivity_ir=inp.film_emissivity_ir,
+        transmittance_solar=inp.film_transmittance_solar,
+        albedo=inp.surface_albedo,
+        shape=inp.shape,
+    )
+
+
 def analyze(inp, compute_max_wind=True, compute_deficit=True):
     """对一个设计点做完整评估。"""
     inp.cable = inp.cable or CableSpec()
     inp.requirements = inp.requirements or Requirements()
-    gas = _gas_state(inp)
+
+    # 可选：由太阳辐射-对流-红外双区双节点热平衡自动估算白天最大超温与夜间辐射过冷（微风最不利工况）
+    thermal = resolve_thermal_state(inp)
+    orig_superheat = inp.superheat_k
+    orig_night_sc = inp.night_supercool_k
+    if thermal is not None:
+        inp.superheat_k = thermal["day_superheat_k"]
+        inp.night_supercool_k = thermal["night_supercool_k"]
+
+    try:
+        gas = _gas_state(inp)
+    finally:
+        inp.superheat_k = orig_superheat
+        inp.night_supercool_k = orig_night_sc
+
     mass_total = inp.fixed_mass + gas["aux_mass"]
     static_net_kg = gas["lift_governing_kg"] - mass_total
     static_net_kn = kg_to_kn(static_net_kg)
@@ -727,11 +1124,36 @@ def analyze(inp, compute_max_wind=True, compute_deficit=True):
     survival_field = field(inp.survival_wind or inp.work_wind)
     req = inp.requirements
 
-    work = _evaluate_case(inp, static_net_kn, work_field, req.cable_sf, True, compute_deficit=compute_deficit)
+    tail_lift_kn = kg_to_kn(gas.get("tail_lift_kg", 0.0)) if gas.get("tail_lift_kg", 0.0) > 0 else 0.0
+    work = _evaluate_case(inp, static_net_kn, work_field, req.cable_sf, True, compute_deficit=compute_deficit,
+                          tail_lift_kn=tail_lift_kn)
     survival = _evaluate_case(inp, static_net_kn, survival_field, req.survival_sf, False,
                               compute_deficit=compute_deficit,
                               auto_overpressure_kpa=work["film"]["required_kpa"],
-                              fixed_length=work["mean"]["cable_length"] if work["mean"]["flyable"] else None)
+                              fixed_length=work["mean"]["cable_length"] if work["mean"]["flyable"] else None,
+                              tail_lift_kn=tail_lift_kn)
+
+    ballonet_fan = evaluate_ballonet_fan(
+        inp.volume + max(float(inp.extra_gas_volume_m3 or 0.0), 0.0), inp.altitude, inp.target_height,
+        work["film"]["operating_kpa"], inp.climb_speed,
+        inp.fan_q_max_m3_h, inp.fan_p_max_kpa, inp.fan_count,
+        cloud_cooling_q_m3_h=(thermal["cloud_cooling_q_m3_h"] if thermal is not None else 0.0),
+    )
+
+    t_fill_eff = inp.field_temp_c if inp.fill_temp_c is None else inp.fill_temp_c
+    helium_charge = calculate_initial_helium_charge(
+        main_fill_volume_m3=gas["initial_gas_volume"],
+        field_altitude_m=inp.altitude,
+        fill_temp_c=t_fill_eff,
+        fill_overpressure_kpa=work["film"]["operating_kpa"] or 0.5,
+        extra_gas_volume_m3=inp.extra_gas_volume_m3,
+        gas_type=inp.gas_type,
+        cylinder_water_l=inp.bottle_water_l,
+        bottle_pressure_mpa=inp.bottle_pressure_mpa,
+        residual_pressure_mpa=inp.bottle_residual_mpa,
+        loss_margin_pct=inp.fill_loss_pct,
+        leak_volume_m3=gas["leak_volume"],
+    )
 
     speed_h = work_field.profile.speed(inp.target_height)
     if compute_max_wind:
@@ -748,6 +1170,9 @@ def analyze(inp, compute_max_wind=True, compute_deficit=True):
         max_wind = None
     return {
         "gas": gas,
+        "thermal": thermal,
+        "ballonet_fan": ballonet_fan,
+        "helium_charge": helium_charge,
         "mass_total_kg": mass_total,
         "static_net_kg": static_net_kg,
         "static_net_kn": static_net_kn,

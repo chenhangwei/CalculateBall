@@ -18,9 +18,13 @@ class AtmosphereTests(unittest.TestCase):
 
     def test_field_temperature_is_used_as_measured(self):
         rho = ap.calculate_corrected_air_density(2000, 2000, 20.0)
-        expected = ap.calculate_air_pressure(2000) / (0.2869 * (20.0 + ap.KELVIN))
+        expected = ap.calculate_air_pressure(2000) / (ap.R_AIR_KPA * (20.0 + ap.KELVIN))
         self.assertAlmostEqual(rho, expected, places=9)
-        self.assertAlmostEqual(ap.actual_temperature(2100, 2000, 20.0), 20.0 - 0.649, places=9)
+        self.assertAlmostEqual(ap.actual_temperature(2100, 2000, 20.0), 20.0 - 0.65, places=9)
+        # ISO 2533 海平面基准精确校核
+        self.assertAlmostEqual(ap.calculate_air_pressure(0), 101.325, places=6)
+        self.assertAlmostEqual(ap.calculate_temperature(0), 15.0, places=6)
+        self.assertAlmostEqual(ap.calculate_air_density(0), 1.2250, delta=0.0002)
 
 
 class BuoyancyTests(unittest.TestCase):
@@ -34,7 +38,7 @@ class BuoyancyTests(unittest.TestCase):
         cold = ap.calculate_buoyant_lift(1000, 500, "氦气", 15.0, 0.0, 100.0)
         hot = ap.calculate_buoyant_lift(1000, 500, "氦气", 15.0, 20.0, 100.0)
         t = 15.0 + ap.KELVIN
-        rho_air = ap.calculate_air_pressure(500) / (0.2869 * t)
+        rho_air = ap.calculate_air_pressure(500) / (ap.R_AIR_KPA * t)
         expected = 1000 * rho_air * (1 - (4.0026 / 28.964) * t / (t + 20.0))
         self.assertAlmostEqual(hot, expected, delta=1e-6 * expected + 1e-6)
         # 同一体积下气体越热越轻，毛浮力略增（设计中不计此增益）
@@ -138,6 +142,48 @@ class TetherPathTests(unittest.TestCase):
         heights = [z for _, z in path]
         self.assertEqual(heights, sorted(heights, reverse=True))
         self.assertLess(len(path), 400)
+
+
+class HeliumPrechargeTests(unittest.TestCase):
+    def test_high_pressure_helium_compressibility_z(self):
+        z_14mpa = ap.helium_compressibility_z(14101.325, 20.0, "氦气")
+        self.assertGreater(z_14mpa, 1.06)
+        self.assertLess(z_14mpa, 1.08)
+        z_low = ap.helium_compressibility_z(101.325, 20.0, "氦气")
+        self.assertAlmostEqual(z_low, 1.0, places=3)
+
+    def test_altitude_and_temperature_effects_on_40l_bottles(self):
+        sea_20 = ap.calculate_initial_helium_charge(
+            500.0, field_altitude_m=0.0, fill_temp_c=20.0, fill_overpressure_kpa=0.6,
+            bottle_pressure_mpa=14.0, residual_pressure_mpa=0.5, loss_margin_pct=5.0,
+        )
+        # 海平面 40L 14 MPa（留 0.5 MPa 残压）单瓶约 4.6～4.8 Nm³，500 m³（含 5% 损耗）约需 100～110 瓶
+        self.assertGreater(sea_20["bottle_usable_nm3"], 4.5)
+        self.assertLess(sea_20["bottle_usable_nm3"], 4.9)
+        self.assertEqual(sea_20["bottles_required"], math.ceil(sea_20["bottles_exact"]))
+
+        # 高海拔（3000 m）气压显著降低：同几何体积所需标方与 40L 气瓶数显著减少，单瓶现场产出显著增大
+        high_20 = ap.calculate_initial_helium_charge(
+            500.0, field_altitude_m=3000.0, fill_temp_c=20.0, fill_overpressure_kpa=0.6,
+            bottle_pressure_mpa=14.0, residual_pressure_mpa=0.5, loss_margin_pct=5.0,
+        )
+        self.assertGreater(high_20["bottle_usable_site_m3"], sea_20["bottle_usable_site_m3"] * 1.35)
+        self.assertLess(high_20["bottles_required"], sea_20["bottles_required"])
+
+        # 低温充气（-10 ℃）囊内气体更密，所需 40L 气瓶数多于 20 ℃
+        sea_cold = ap.calculate_initial_helium_charge(
+            500.0, field_altitude_m=0.0, fill_temp_c=-10.0, fill_overpressure_kpa=0.6,
+            bottle_pressure_mpa=14.0, residual_pressure_mpa=0.5, loss_margin_pct=5.0,
+        )
+        self.assertGreater(sea_cold["bottles_exact"], sea_20["bottles_exact"] * 1.08)
+
+        # 充氦尾翼与滞空逸出补气
+        with_tail_leak = ap.calculate_initial_helium_charge(
+            500.0, field_altitude_m=0.0, fill_temp_c=20.0, extra_gas_volume_m3=30.0, leak_volume_m3=25.0,
+        )
+        self.assertGreater(with_tail_leak["bottles_required"], sea_20["bottles_required"])
+        self.assertGreater(with_tail_leak["makeup_bottles"], 0)
+        self.assertIsNone(ap.calculate_initial_helium_charge(500.0, 0.0, 20.0, gas_type="热空气"))
 
 
 if __name__ == "__main__":

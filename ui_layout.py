@@ -12,7 +12,9 @@ from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                              QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget)
 
+from aerostat_tail import AIRFOIL_OPTIONS, FIN_LAYOUT_OPTIONS, FIN_STRUCTURE_OPTIONS, FIN_TRIM_OPTIONS, load_tail_tubes
 from aerostat_wind import TERRAIN_OPTIONS, WIND_MODES
+from Airship import HULL_PROFILE_OPTIONS
 from diagrams import DiagramPanel
 from ui_tips import apply_tips
 
@@ -22,7 +24,7 @@ PAGE_DEFAULTS = {"Sphere": {"FittingDrag": "0.02"}, "AirShip": {"FittingDrag": "
 PAGE_LABELS = {
     "Sphere": {"RecommendedSize": "初选推荐直径："},
     "AirShip": {"RecommendedSize": "初选推荐长度：",
-                "MoorMainTension": "头锥合力（风阻与浮力合成）：", "MoorHeight": "锚泊计算高度（头锥）：",
+                "MoorMainTension": "头锥拉力（水平风载）：", "MoorHeight": "锚泊计算高度（头锥）：",
                 "MoorPullLoad": "头锥拉点单点载荷：", "MoorPullSF": "头锥拉点安全系数："},
 }
 
@@ -53,9 +55,16 @@ FIELDS = {
                          "留空 = 自动：目标高度 ≤ 梯度风高度时取 0，超过梯度风高度时自动切换为 4.0 m/s/km；\n"
                          "填 0 = 强制按 GB 50009 截断取恒定；填其他数值 = 手动覆盖（中纬度常见 3～6 m/s/km）",
                          "自动（超梯度高 4.0）"),
-    # ---- 外形初选 ----
+    # ---- 外形初选与智能开片 ----
     "RecommendedSize": _f("out", "初选推荐尺寸：", "m",
                           tip="按当前客户负载、场地海拔/温度、目标高度与工作风速智能初选的最小可行尺寸"),
+    "RollWidth": _f("in", "原材料门幅：", "m", "1.50",
+                    "膜材整卷门幅（常见 1.35 / 1.50 / 1.80 / 2.00 / 2.20 m）。填写后自动按门幅约束推荐最优偶数开片数，留空则按直径经验推荐",
+                    "留空=按直径经验"),
+    "GoreMaxWidth": _f("out", "单片最大展开宽：", "m",
+                       tip="赤道/最大截面处单片净弧宽 + 止口宽 + 裁边余量；必须不大于原材料门幅"),
+    "CuttingPlanSummary": _f("out", "智能下料与备料：", "",
+                             tip="含错位头尾套裁估算利用率、建议备料总面积及需采购整卷长度"),
     # ---- 气体 / 浮力 ----
     "GasPurity": _f("in", "气体纯度：", "%", "99"),
     "PurityDecay": _f("in", "纯度衰减：", "%/天", "0", "仅在有实测纯度记录时填写；已按透氦率填了氦气逃逸率时保持 0"),
@@ -106,42 +115,150 @@ FIELDS = {
                       "前级绳拉成 V 形，V 两边之间的夹角；计算取半角 = 夹角 ÷ 2，每分叉一级单根载荷 ÷ cos 半角"),
     "LoadNonUniformity": _f("in", "载荷不均系数：", "", "1.25",
                             "V形分支两肢分配不均系数（K=2×重侧占比）：50/50=1.0，3.5:5(41/59)=1.2，35/65=1.3；迪尼玛+鸡心环滑动推荐 1.2～1.3"),
-    "PullRating": _f("in", " 系留拉点额定拉力：", "kgf", "", "单个系留拉点/吊带破断力；留空则不校核", "可选"),
-    "TetherRope3Break": _f("rope_spec", " 系留支绳3 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
-    "TetherRope2Break": _f("rope_spec", " 系留支绳2 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
-    "TetherRope1Break": _f("rope_spec", " 系留支绳1 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
+    "PullRating": _f("in", "└ 额定拉力：", "kgf", "", "单个系留拉点/吊带破断力；留空则不校核", "可选"),
+    "TetherRope3Break": _f("rope_spec", "└ 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
+    "TetherRope2Break": _f("rope_spec", "└ 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
+    "TetherRope1Break": _f("rope_spec", "└ 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
     "MoorWind": _f("in", "锚泊风速（离地 10 m）：", "m/s", "25", "锚泊（地面停放）工况设计风速，一般不低于 10 级（≥ 24.5 m/s）"),
     "MoorHeight": _f("in", "锚泊计算高度：", "m", "", "锚泊时囊体中心离地高度；留空 = 自动取 max(囊体高度, 10 m)", "自动"),
     "MoorRopeAngle": _f("in", "锚泊绳对地夹角：", "°", "45", "锚泊主绳与地面的夹角（球体沿圆周均布锚泊）"),
-    "MoorMainRopeBreak": _f("rope_spec", " 锚泊主绳 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
-    "MoorRope3Break": _f("rope_spec", " 锚泊支绳3 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
-    "MoorRope2Break": _f("rope_spec", " 锚泊支绳2 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
-    "MoorRope1Break": _f("rope_spec", " 锚泊支绳1 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
-    "MoorPullRating": _f("in", " 锚泊拉点额定拉力：", "kgf", "", "单个锚泊拉点破断力；留空则不校核", "可选"),
+    "MoorMainRopeBreak": _f("rope_spec", "└ 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
+    "MoorRope3Break": _f("rope_spec", "└ 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
+    "MoorRope2Break": _f("rope_spec", "└ 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
+    "MoorRope1Break": _f("rope_spec", "└ 直径：", "kgf", "", "单根新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
+    "MoorPullRating": _f("in", "└ 额定拉力：", "kgf", "", "单个锚泊拉点破断力；留空则不校核", "可选"),
     "MoorPullPoint": _f("pull", "锚泊拉点："),
     "NosePullPoint": _f("pull", "头锥拉点："),
-    "NosePullRating": _f("in", " 头锥拉点额定拉力：", "kgf", "", "单个头锥拉点破断力；留空则不校核", "可选"),
+    "NosePullRating": _f("in", "└ 额定拉力：", "kgf", "", "单个头锥拉点破断力；留空则不校核", "可选"),
     "NoseRope": _f("rope", "头锥拉绳："),
-    "NoseRopeBreak": _f("rope_spec", " 头锥拉绳 直径：", "kgf", "", "单根头锥拉绳新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
+    "NoseRopeBreak": _f("rope_spec", "└ 直径：", "kgf", "", "单根头锥拉绳新绳破断力；由上方米重选型自动带入，留空则不校核", "自动带入或手填"),
     "Transformer": _f("equip", "变压器：", "Kg", "0", "变压器（如 DC1000V-DC24V）单件质量，勾选后计入设备重量"),
     "NoseCone": _f("equip1", "头锥：", "Kg", "0", "飞艇头锥（金属锚泊连接装置，固定 1 个，无浮力），勾选后计入设备重量"),
-    # ---- 飞艇气动 ----
-    "AoA": _f("in", "配平攻角：", "°", "5", "系留飞艇迎风配平攻角，通常 3～12°"),
+    # ---- 飞艇线型与气动 ----
+    "HullProfile": _f("combo", "气囊线型族：", items=HULL_PROFILE_OPTIONS, default=HULL_PROFILE_OPTIONS[0],
+                      tip="• 两段半椭球（通用·系留/飞行）：经典解析近似，通用基准\n"
+                          "• TCOM 系留泪滴型（适合系留飞艇）：前体圆钝、后体饱满大容积，高抗弯、适合大载重系留\n"
+                          "• NPL 经典低阻型（适合飞行飞艇）：后段抛物线尖尾，巡航摩擦/压差阻力极低，适合自航飞行\n"
+                          "• GNVR 工业组合型（适合大载重系留/运输）：前椭圆+中圆柱+后抛物线，标准开片最省料"),
+    "HullCpCb": _f("out", "棱柱系数 C_P / 浮心：", "", tip="棱柱系数 C_P = V/(πb²L) 与主囊浮心距鼻端位置比例 x_CB/L"),
+    "HullBendingCap": _f("out", "超压临界抗弯力矩：", "kN·m", tip="M_crit ≈ π·Δp·R³，反映充气囊体抵抗大风与集中拉力弯矩的能力"),
+    "TetherPointPos": _f("in", "系留拉点位置 (x/L)：", "", "0.40",
+                         "主系留缆等效拉点距鼻端比例（工程常见 0.35～0.45）；当“配平攻角”留空时用于自动反算配平攻角", "0.40"),
+    "AoA": _f("in", "配平攻角：", "°", "5",
+              "系留飞艇迎风配平攻角：工作风工程推荐 4°～7°（默认 5° 处于全艇最大升阻比黄金区）；\n"
+              "留空 = 按系留拉点位置与浮心偏移自动反算", "留空=自动反算"),
     "CLAlpha": _f("in", "升力线斜率 CLα：", "/rad", "", "留空由尾翼+艇身模型自动计算；手动填写则覆盖", "自动（模型）"),
     "InducedK": _f("in", "诱导阻力因子 K：", "", "", "留空自动；手动填写则覆盖", "自动（模型）"),
-    "FinCount": _f("in", "尾翼片数：", "片", "4", "十字或 X 形 4 片，三片式 3 片"),
-    "FinAspect": _f("in", "尾翼展弦比 AR：", "", "1.0", "单片展长² ÷ 单片面积；充气尾翼约 0.8～1.5"),
+    "FinAreaRatioInput": _f("in", "特征面积比 S/V^(2/3)：", "", "",
+                            "基于体积特征面积 V^(2/3) 开展尾翼选型（4片尾翼总平面面积比工程常见 0.35～0.60）。\n"
+                            "留空 = 智能选型（按黏性修正 Munk 力矩比 R_M=1.25 与外伸翼展 b_f/D∈[0.28,0.48] 反算）；手动填写则直接采用",
+                            "自动（智能按R_M=1.25选型）"),
+    "FinCount": _f("out", "尾翼片数：", "片", "4", "由尾部布置方式自动选取（十字型/X型 = 4 片，倒 Y 型 = 3 片），只读显示"),
+    "FinLayout": _f("combo", "尾部布置方式：", items=FIN_LAYOUT_OPTIONS, default="十字型 (+)",
+                    tip="十字型(+)：上下左右正交；X 型(×)：45°斜向对称布置，离地净空更大、避开下缆绳，且 4 片同时分担载荷（单翼弯矩降约29%）"),
+    "FinPos": _f("in", "尾翼前缘位置 (x/L)：", "", "",
+                 "尾翼根部前缘距鼻端的比例位置（常见 0.72～0.84）。往前移（调小数值）可使尾翼脱离尾尖、缩短尾臂力矩并改变配平力矩；留空 = 自动贴近尾部",
+                 "自动（贴近尾端）"),
+    "FinStructure": _f("combo", "尾翼结构与充气：", items=FIN_STRUCTURE_OPTIONS, default="气囊式（充氦气）",
+                       tip="气囊式（充氦气）：膜材+内拉带重计入总重，同时计入尾翼氦气浮力；\n"
+                           "气囊式（充空气）：计入总重，但不产生浮力；\n"
+                           "框架式（骨架+蒙皮）：按管材骨架+蒙皮计入总重，无浮力；\n"
+                           "理想抵消：保留传统简化模式，自重与浮力不计入总重"),
+    "FinTube": _f("combo", "框架骨架管材：", items=[t["label"] for t in load_tail_tubes()],
+                  tip="仅框架式尾翼启用：从 Tube.db 选用骨架管材估算前/后缘梁及翼肋重量"),
+    "FinSkinUnitWeight": _f("in", "尾翼蒙皮克重：", "kg/㎡", "0.05",
+                            "仅框架式尾翼启用：尾翼不充氦，通常选用热缩膜等超轻蒙皮（默认 0.05 kg/㎡），可点击右侧“…”从膜材数据库选用",
+                            "0.05"),
+    "FinTrimMode": _f("combo", "纵向配平方式：", items=FIN_TRIM_OPTIONS, default="设备前移配平（不加死重）",
+                      tip="尾翼净重离开浮心产生低尾力矩：\n"
+                          "设备前移配平（不加死重，默认）：通过前移吊舱/电池/控制盒等已有设备抵消力矩，不增加死重；\n"
+                          "前部配重（计入总重）：按力臂比在前部加装配重块并计入总质量"),
+    "FinBallastPos": _f("in", "前配重位置 (x/L)：", "", "0.10",
+                        "前部配重距离鼻端的位置比例（0.05～0.30），越小力臂越长、所需配重越轻", "0.10"),
+    "FinTrimSummary": _f("out", "尾翼浮力 / 配重 / 净增重：", "", tip="汇总尾翼充氦浮力、配平配重及对总重量的净影响"),
+    "FinAirfoil": _f("combo", "尾翼翼型：", items=AIRFOIL_OPTIONS, default="NACA 0015",
+                     tip="选择标准对称翼型，自动联动相对厚度 t/c；选「自定义 t/c」时可自由填写"),
+    "FinAspect": _f("in", "尾翼展弦比 AR：", "", "0.75", "单片外伸翼展² ÷ 单片面积；充气尾翼靠宽根弦抗弯，推荐 0.55～0.90（默认 0.75）"),
     "FinThickness": _f("in", "尾翼相对厚度 t/c：", "", "0.15", "充气尾翼约 0.12～0.25"),
-    "FinPlanform": _f("out", "尾翼总平面面积：", "㎡", tip="尾翼总平面面积"),
+    "FinTaperRatio": _f("in", "尾翼根梢比 λ：", "", "0.55", "梢弦长 ÷ 根弦长：0.50～0.65 为典型梯形尾翼，1.0 为矩形翼"),
+    "FinSweepAngle": _f("in", "前缘后掠角 Λ：", "°", "42", "尾翼前缘后掠角度，推荐 38°～48° 以保证后缘竖直或微向后掠、不往前倾"),
+    "FinPlanform": _f("out", "尾翼总平面面积：", "㎡", tip="尾翼总平面面积 = 特征面积比 × V^(2/3)"),
     "FinSpan": _f("out", "单片翼展：", "m", tip="单片尾翼翼展"),
     "FinChord": _f("out", "单片平均弦长：", "m", tip="单片尾翼平均弦长"),
-    "FinAreaRatio": _f("out", "尾翼总面积 ÷ V^(2/3)：", "", tip="尾翼总平面面积比"),
-    "FinVolumeGeo": _f("out", "尾翼几何体积（参考）：", "m³", tip="按几何估算的尾翼体积，不计入浮力"),
+    "FinRootTipChord": _f("out", "根弦 / 梢弦 / MAC：", "m", tip="下料裁剪用几何尺寸：根弦长 c_r / 梢弦长 c_t / 平均气动弦长 MAC"),
+    "FinSpanRatio": _f("out", "翼展/艇径比 (b_f/D)：", "", tip="单片外伸翼展与艇身最大直径之比，工程推荐 0.28～0.52（过小易受尾流遮挡）"),
+    "FinAreaRatio": _f("out", "采用特征面积比：", "", tip="实际采用的尾翼总平面面积 ÷ V^(2/3)"),
+    "FinVolumeGeo": _f("out", "尾翼几何体积：", "m³", tip="选型后由翼型截面与弦长估算的尾翼总体积（不计入主浮力）"),
     "TailDragUsed": _f("out", "采用的尾翼阻力系数：", "", tip="尾翼阻力系数"),
+    "FinRe": _f("out", "尾翼雷诺数 / 单片CLα：", "", tip="按 MAC 计算的翼型雷诺数与单片尾翼升力线斜率"),
     "CLAlphaUsed": _f("out", "采用的升力线斜率：", "/rad", tip="升力线斜率"),
     "StabilityMargin": _f("out", "尾翼/Munk 力矩比：", "", tip="尾翼恢复力矩比"),
+    "StabilityStatus": _f("out", "静稳定性评定：", "", tip="依据尾翼/Munk 力矩比、翼展/艇径比与焦点位置综合评定"),
     "CableDragCoeff": _f("in", "缆绳风阻系数：", "", "1.2",
                        "圆柱横流：光滑护套缆 1.0～1.1，编织/钢丝绳 1.2～1.3，考虑涡激振动取 1.5"),
+    "CableVivMode": _f("combo", "缆绳 VIV/导流修正：",
+                       items=("无修正（静缆 1.0×）", "裸缆涡激振动 VIV（1.35×）", "导流罩/扰流条（0.55×）"),
+                       default="无修正（静缆 1.0×）",
+                       tip="裸缆在横流中发生涡激振动(VIV)会放大法向阻力约 1.35 倍；加装导流罩可减阻至约 0.55 倍"),
+    "AutoSuperheat": _f("combo", "气体过热度模式：",
+                        items=("手动输入过热度", "自动热平衡（白色Tedlar α=0.22 τ=0.08）", "自动热平衡（银色镀铝 α=0.16）",
+                               "自动热平衡（浅灰PU α=0.35 τ=0.03）", "自动热平衡（深色膜 α=0.60）"),
+                        default="手动输入过热度",
+                        tip="选择自动热平衡后，按太阳辐射—对流—红外双区双节点稳态热平衡自动计算白天最大超温与夜间辐射过冷"),
+    "SolarIrradiance": _f("in", "晴空太阳辐照度：", "W/m²", "950",
+                          "自动热平衡用的正午晴空水平总太阳辐照度（海平面典型 850～1050 W/m²，程序自动按海拔修正）", "950"),
+    "SurfaceAlbedo": _f("combo", "地表反射率（反照）：",
+                        items=("常规陆地/草地 (0.20)", "海洋/水面 (0.06)", "沙漠/戈壁 (0.35)", "冰雪高原 (0.70)"),
+                        default="常规陆地/草地 (0.20)",
+                        tip="自动热平衡中下半球接收的地表短波反射比例；海面最低(0.06)，沙漠(0.35)与雪地(0.70)显著加剧白天超温"),
+    "ThermalWind": _f("in", "热平衡微风风速：", "m/s", "0.8",
+                      "热平衡最不利工况发生在晴朗正午微风/静风（典型 0.5～1.0 m/s），不采用高速工作风速以避免低估最大超温", "0.8"),
+    "ThermalSummary": _f("out", "热平衡（超温/过冷）：", "",
+                         tip="自动热平衡实时求解结果：白天氦气平均超温 / 夜间辐射过冷（计入副气囊收缩与夜间浮力损失）及向阳面蒙皮最高温"),
+    "BottlePressure": _f("in", "40L气瓶满瓶压力：", "MPa", "14.0",
+                         "国标 40 L 钢瓶 20 ℃ 标称充装表压（国内高纯氦常见 13.5～14.5 MPa，默认 14.0 MPa；放气留存 0.5 MPa 安全残压）", "14.0"),
+    "FillLossPct": _f("in", "首次充气损耗余量：", "%", "5",
+                      "首次充气前管路吹扫置换、减压阀节流及接口微漏预留的安全余量（工程常用 3%～8%，默认 5%）", "5"),
+    "PrechargeVolume": _f("out", "首次预充气量：", "",
+                          tip="考虑场地海拔气压、充气温度、运行内压及充氦尾翼后的首次预充气量（含工艺损耗余量）：现场几何体积 / 0℃标方 Nm³ / 20℃工业标方 Sm³ / 质量 kg"),
+    "BottleYield": _f("out", "单瓶40L有效产出：", "",
+                      tip="计入高压氦气实际气体压缩因子 Z(P,T) 与 0.5 MPa 残压后，每瓶 40L 气瓶在当前海拔与充气温度下可撑开的囊内体积及标况体积"),
+    "BottleCount": _f("out", "首次需40L氦气瓶：", "",
+                      tip="首次预充所需 40 L 钢瓶总数（向上取整）及钢瓶搬运毛重估算（约 55 kg/瓶）；若有滞空逸出则同步给出滞空补气参考瓶数"),
+    "FanRecommend": _f("out", "副气囊风机建议：", "", tip="按下降气压压缩速率与离心风机 P-Q 曲线推荐的单台零压风量与最大静压；填写下方选配风机后显示实际校核结果"),
+    "BallonetLayout": _f("combo", "副气囊布置形式：",
+                         items=("单副气囊（底部共壳隔膜）", "前后双副气囊（主动俯仰配平）"),
+                         default="单副气囊（底部共壳隔膜）",
+                         tip="• 单副气囊（底部共壳隔膜）：位于浮心下方，共用艇身下腹蒙皮，结构最轻，适合中小型系留飞艇；\n"
+                             "• 前后双副气囊（主动俯仰配平）：分设前囊(45%)与后囊(55%)，可通过差动充排气产生主动俯仰配平力矩，隔膜面积约增 15%"),
+    "BallonetSpec": _f("out", "隔膜结构 / 配平能力：", "",
+                       tip="按底部共壳对称翻折隔膜模型计算的接缝高度、满充顶高；飞艇选双副气囊时同步给出前/后容积与最大主动俯仰配平力矩"),
+    # ---- 气球倒置西瓜网兜参数化设计（仅气球） ----
+    "NetBagGores": _f("in", "网兜开片数（环向结）：", "片", "",
+                      "倒置西瓜网兜环向结数量，默认与球体开片数一致（留空=自动同步球体开片数）", "留空=同球体开片数"),
+    "NetBagMeshSide": _f("in", "菱形网格边长：", "m", "0.8",
+                         "倒置西瓜网兜单个菱形网格的斜边长度（默认 0.8 m）", "0.8"),
+    "NetBagAxialKnots": _f("in", "纵向结数量：", "结", "",
+                           "沿球体子午线方向的纵向结层数；留空时自动按包覆深度大于球体 2/3 尺寸求解最小结数", "留空=自动(>2/3球高)"),
+    "NetBagRopeUnitWeight": _f("in", "网兜缆绳米重：", "kg/m", "0.015",
+                               "点击右侧按钮从缆绳数据库选材（与其他缆绳一致），同步米重与直径；留空则沿用下方手填网兜重量", "从缆绳库选择或输入"),
+    "NetBagRopeDiameter": _f("in", "网兜缆绳直径：", "mm", "4",
+                             "从缆绳数据库选材时自动填入，用于计算每个网结的打结耗绳余量（约 6d/结）", "4"),
+    "NetBagCoverInfo": _f("out", "网兜包覆与节点：", "",
+                          tip="显示环向结 × 纵向结总数及网兜沿球体高度/弧长的包覆比例（需 > 66.7%）"),
+    "NetBagTotalLength": _f("out", "网兜总长度：", "m",
+                            tip="包含全部菱形网格斜边、打结耗绳余量与顶环围绳的网兜总用绳长度"),
+    "NetBagTotalWeight": _f("out", "网兜总重量：", "kg",
+                            tip="网兜总长度 × 缆绳米重；启用网兜勾选后自动同步到下方网兜质量并计入总重"),
+    "FanQMax": _f("in", "鼓风机零压风量 Qmax：", "m³/h", "", "选配单台鼓风机零压最大风量（留空=自动推荐）", "留空=自动推荐"),
+    "FanPMax": _f("in", "鼓风机最大静压 Pmax：", "Pa", "", "选配单台鼓风机零流最大静压（留空=自动推荐）", "留空=自动推荐"),
+    "BridleForeAngle": _f("in", "前吊索夹角 αf：", "°", "", "前吊索与竖直方向夹角（与后吊索夹角同时填写即启用前后非对称吊索校核）", "可选"),
+    "BridleAftAngle": _f("in", "后吊索夹角 αa：", "°", "", "后吊索与竖直方向夹角（与前吊索夹角同时填写即启用前后非对称吊索校核）", "可选"),
+    "BridleAsymLoad": _f("out", "非对称前后吊索：", "", tip="填写前后吊索夹角后显示阵风下前/后吊索拉力及前吊索松弛判别"),
+    "WarpStrain": _f("in", "经向弹性预缩率：", "%", "0", "1:1 DXF 裁剪样板沿子午线方向的充气弹性预缩补偿（如 0.5 表示下料缩短 0.5%）", "0"),
+    "WeftStrain": _f("in", "纬向弹性预缩率：", "%", "0", "1:1 DXF 裁剪样板沿环向（瓣宽方向）的充气弹性预缩补偿（如 0.8 表示瓣宽缩短 0.8%）", "0"),
+    "HydrostaticHead": _f("out", "囊顶静水压头 / 顶SF：", "", tip="轻质气体自底至顶产生的静水压头 Δρ·g·2R 及囊顶膜材安全系数"),
+    "WrinkleSF": _f("out", "囊体纵向起皱安全系数：", "", tip="飞艇充气囊体临界抗弯力矩 M_crit ÷ 最大纵向弯矩 M_max（建议工作 ≥ 1.5）"),
     "CableBreakingForce": _f("in", "缆绳破断力（新缆）：", "kgf", "", "从缆绳库选择时自动填入", "从缆绳库选择或输入"),
     "RequiredSafetyFactor": _f("in", "缆绳要求安全系数：", "", "4",
                                "工作风下有效破断力与阵风峰值拉力之比的下限（默认 4，配合 0.8 折减等效新绳总安全系数 5.0，不重复折减）"),
@@ -231,62 +348,76 @@ OVERRIDES = {
 
 EQUIPMENT = ["NetBag", "RotateConnector", "ForceSensor", "Platform", "AirFan", "SafetyValve", "EscapeValve",
              "PowerBoard", "Transformer", "WindMeter", "ControlBox", "InflationPort", "ObservationWindow"]
+EQUIPMENT_SPHERE = list(EQUIPMENT)
+EQUIPMENT_AIRSHIP = [k for k in EQUIPMENT if k != "NetBag"] + ["NoseCone"]
 ROPES = ["MoorRope1Weight", "MoorRope2Weight", "MoorRope3Weight", "MoorMainRopeWeight",
          "TetherRope1Weight", "TetherRope2Weight", "TetherRope3Weight"]
 
 # 约定：“#标题” 开始一节，“#标题|折叠” 默认折叠；“^键” 是节头下始终可见的汇总行；“-” 为分隔线
-_COMMON_COL3 = ["#副气囊与充气", "AuxiliaryAirbagRatio", "AuxMargin", "FillFraction", "FillEndTarget", "FillRecommended", "FillUsed",
-                "FillVolume", "PressureHeight",
-                "#副气囊隔层", "AuxiliaryAirbagHeight", "AuxiliaryAirbagVolume", "AuxiliaryAirbagArea",
-                "AuxiliaryFilmUnitWeight", "AuxiliaryAirbagWeight",
-                "#货物与负载", "CustomerLoad", "OtherWeight",
-                "#设备|折叠", "^AccessoryCheckedWeight"] + EQUIPMENT + [
-                "#拉点与绳组配件|折叠", "^RopeGroupCheckedWeight",
-                "PullPointWeight", "PullRating",
-                "TetherRope1Weight", "TetherRope1Break",
-                "TetherRope2Weight", "TetherRope2Break",
-                "TetherRope3Weight", "TetherRope3Break",
-                "-",
-                "MoorPullPoint", "MoorPullRating",
-                "MoorRope1Weight", "MoorRope1Break",
-                "MoorRope2Weight", "MoorRope2Break",
-                "MoorRope3Weight", "MoorRope3Break",
-                "MoorMainRopeWeight", "MoorMainRopeBreak"]
-_AIRSHIP_COL3 = list(_COMMON_COL3)
-_AIRSHIP_COL3.insert(_AIRSHIP_COL3.index(EQUIPMENT[-1]) + 1, "NoseCone")
-_nose_pos = _AIRSHIP_COL3.index("TetherRope3Break") + 1
-_AIRSHIP_COL3[_nose_pos:_nose_pos] = ["-", "NosePullPoint", "NosePullRating", "NoseRope", "NoseRopeBreak"]
-_COMMON_COL2 = ["#场地与环境", "Altitude", "GroundTemperature", "TempDiff", "FillTemperature", "Temperature",
-                "#气体", "GasType", "GasPurity", "GasTemperature", "PurityDecay",
-                "#逃逸与滞空", "HeliumLeakageRate", "StayDays", "TotalEscapeVolume",
-                "#浮力（kgf）", "UnitLift", "TotalLift", "AltitudeLoss", "TempEffect",
+_COMMON_COL_AUX = ["#副气囊容积与压力高度", "AuxiliaryAirbagRatio", "AuxMargin", "FillFraction", "FillEndTarget",
+                   "FillRecommended", "FillUsed", "FillVolume", "PressureHeight",
+                   "#副气囊隔膜几何与重量", "AuxiliaryAirbagHeight", "AuxiliaryAirbagVolume", "AuxiliaryAirbagArea",
+                   "AuxiliaryFilmUnitWeight", "AuxiliaryAirbagWeight", "BallonetSpec",
+                   "#副气囊换气与鼓风机选型", "AuxAirTarget", "AuxAirCold", "AuxExchange", "ClimbSpeed", "AuxFlow",
+                   "FanRecommend", "FanQMax", "FanPMax"]
+_AIRSHIP_COL_AUX = list(_COMMON_COL_AUX)
+_AIRSHIP_COL_AUX.insert(_AIRSHIP_COL_AUX.index("#副气囊隔膜几何与重量") + 1, "BallonetLayout")
+
+_SPHERE_COL_PAYLOAD = ["#有效载荷与配重", "CustomerLoad", "OtherWeight",
+                       "#气球倒置西瓜网兜参数化设计", "NetBagGores", "NetBagMeshSide", "NetBagAxialKnots",
+                       "NetBagRopeUnitWeight", "NetBagRopeDiameter", "NetBagCoverInfo",
+                       "NetBagTotalLength", "NetBagTotalWeight",
+                       "#机载设备清单", "^AccessoryCheckedWeight"] + EQUIPMENT_SPHERE
+_AIRSHIP_COL_PAYLOAD = ["#有效载荷与配重", "CustomerLoad", "OtherWeight",
+                        "#机载设备清单", "^AccessoryCheckedWeight"] + EQUIPMENT_AIRSHIP
+
+_SPHERE_COL_ROPES = ["#吊索与拉点汇总", "^RopeGroupCheckedWeight",
+                     "#系留拉点与吊索支绳组",
+                     "PullPointWeight", "PullRating",
+                     "TetherRope1Weight", "TetherRope1Break",
+                     "TetherRope2Weight", "TetherRope2Break",
+                     "TetherRope3Weight", "TetherRope3Break",
+                     "#地面锚泊拉点与主支绳组",
+                     "MoorPullPoint", "MoorPullRating",
+                     "MoorRope1Weight", "MoorRope1Break",
+                     "MoorRope2Weight", "MoorRope2Break",
+                     "MoorRope3Weight", "MoorRope3Break",
+                     "MoorMainRopeWeight", "MoorMainRopeBreak"]
+_AIRSHIP_COL_ROPES = list(_SPHERE_COL_ROPES)
+_nose_pos = _AIRSHIP_COL_ROPES.index("TetherRope3Break") + 1
+_AIRSHIP_COL_ROPES[_nose_pos:_nose_pos] = ["#头锥系留与锚泊绳组", "NosePullPoint", "NosePullRating", "NoseRope", "NoseRopeBreak"]
+_COMMON_COL2 = ["#作业场地与气象环境", "Altitude", "GroundTemperature", "TempDiff", "FillTemperature", "Temperature",
+                "#举升气体与热平衡", "GasType", "GasPurity", "GasTemperature", "AutoSuperheat",
+                "SolarIrradiance", "SurfaceAlbedo", "ThermalWind", "ThermalSummary", "PurityDecay",
+                "#首次预充氦气与40L气瓶", "BottlePressure", "FillLossPct", "PrechargeVolume", "BottleYield", "BottleCount",
+                "#气体逸出与滞空周期", "HeliumLeakageRate", "StayDays", "TotalEscapeVolume",
+                "#静浮力逐项核算（kgf）", "UnitLift", "TotalLift", "AltitudeLoss", "TempEffect",
                 "LiftStepFill", "LiftStepFillTemp", "LiftStepVent", "EffectiveLift",
                 "LiftStepLeak", "LiftStepPurity", "EndLift",
-                "#氦气充盈度与换气", "TargetFill", "FillEnd", "TargetFillEnd", "AuxAirTarget", "AuxAirCold",
-                "AuxExchange", "ClimbSpeed", "AuxFlow"]
-_COMMON_COL4 = ["#目标与缆绳", "TargetHeight", "CableUnitWeight", "CableDiameter", "CableDragCoeff",
+                "#充盈度状态校核", "TargetFill", "FillEnd", "TargetFillEnd"]
+_COMMON_COL4 = ["#系留缆绳与VIV修正", "TargetHeight", "CableUnitWeight", "CableDiameter", "CableDragCoeff", "CableVivMode",
                 "CableBreakingForce", "CableStrengthFactor",
-                "#风与阵风", "WindMode", "WindPressure", "SurvivalWind", "WindTable", "SurvivalWindTable",
+                "#设计风场与阵风廓线", "WindMode", "WindPressure", "SurvivalWind", "WindTable", "SurvivalWindTable",
                 "WindTerrain", "GustFactor", "FreeTurbulence", "UpperWindShear",
-                "#风阻系数选型", "DragCoefficient", "DragUsed", "DragRange", "DragArea", "DragVolumeCd", "FittingDrag", "SurfaceRoughness",
-                "#校核要求", "RequiredSafetyFactor", "ReqFilmSF", "SurvivalSF", "MinAngle", "OverPressureK",
-                "OverPressure", "#绳组分配参数", "BridleAngle", "LoadNonUniformity",
-                "#锚泊工况", "MoorWind", "MoorHeight", "MoorRopeAngle"]
-_RESULT_FORCE = ["#风", "SpeedTarget", "ActualWindPressure", "GustTarget",
-                 "#水平力", "HorizontalForce", "CableDrag", "TotalHorizontalForce",
-                 "#缆绳受力", "TetherTension", "AnchorTension", "PeakTension"]
-_RESULT_STATE = ["#姿态", "TopAngle", "CableDrift", "CableLength", "CableWeight",
-                 "#膜材", "ReqOverPressure", "FilmStress",
-                 "#系留绳组与拉点（阵风峰值）", "TetherRope3Load", "TetherRope2Load", "TetherRope1Load",
-                 "PullLoad", "PullSF"]
-_RESULT_SURV = ["#风", "SurvSpeedTarget", "SurvActualWindPressure",
-                "#姿态（缆长不变）", "SurvHeight", "SurvDrift", "SurvAngle",
-                "#缆绳受力", "SurvTetherTension", "SurvPeakTension",
-                "#膜材与拉点", "SurvFilmSF", "SurvRopeSF", "SurvPullSF"]
-_RESULT_MOOR = ["#锚泊风与浮力（阵风峰值）", "MoorSpeed", "MoorPressure", "MoorNetLift", "MoorDrag", "MoorAeroLift",
-                "#锚泊绳受力", "MoorMainTension", "MoorTaut",
+                "#气动阻力模型", "DragCoefficient", "DragUsed", "DragRange", "DragArea", "DragVolumeCd", "FittingDrag", "SurfaceRoughness",
+                "#安全系数与超压准则", "RequiredSafetyFactor", "ReqFilmSF", "SurvivalSF", "MinAngle", "OverPressureK",
+                "OverPressure", "#吊索几何与载荷分配", "BridleAngle", "LoadNonUniformity", "BridleForeAngle", "BridleAftAngle",
+                "#地面锚泊工况", "MoorWind", "MoorHeight", "MoorRopeAngle"]
+_RESULT_FORCE = ["#设计风场与动压", "SpeedTarget", "ActualWindPressure", "GustTarget",
+                 "#水平阻力与气动升力", "HorizontalForce", "CableDrag", "TotalHorizontalForce",
+                 "#系留缆绳拉力", "TetherTension", "AnchorTension", "PeakTension"]
+_RESULT_STATE = ["#系留姿态与悬链线", "TopAngle", "CableDrift", "CableLength", "CableWeight",
+                 "#囊体超压与膜材强度", "ReqOverPressure", "FilmStress", "HydrostaticHead", "WrinkleSF",
+                 "#吊索绳组与拉点校核（阵风峰值）", "TetherRope3Load", "TetherRope2Load", "TetherRope1Load",
+                 "PullLoad", "PullSF", "BridleAsymLoad"]
+_RESULT_SURV = ["#生存风场与动压", "SurvSpeedTarget", "SurvActualWindPressure",
+                "#大风压低姿态（缆长固定）", "SurvHeight", "SurvDrift", "SurvAngle",
+                "#生存风缆绳拉力", "SurvTetherTension", "SurvPeakTension",
+                "#生存风结构安全系数", "SurvFilmSF", "SurvRopeSF", "SurvPullSF"]
+_RESULT_MOOR = ["#锚泊风场与净浮力（阵风峰值）", "MoorSpeed", "MoorPressure", "MoorNetLift", "MoorDrag", "MoorAeroLift",
+                "#锚泊绳系受力", "MoorMainTension", "MoorTaut",
                 "MoorMainRopeLoad", "MoorRope3Load", "MoorRope2Load", "MoorRope1Load",
-                "#锚泊拉点", "MoorPullLoad", "MoorPullSF"]
+                "#锚泊拉点强度", "MoorPullLoad", "MoorPullSF"]
 
 # 固定在页面顶部的“设计结论与关键指标”：(键, 行, 列, 占行, 占列)，共 12 列
 HEADER_GRID = (("Conclusion", 0, 0, 1, 12), ("SurvConclusion", 1, 0, 1, 12), ("MoorConclusion", 2, 0, 1, 12),
@@ -302,30 +433,37 @@ PLANS = {
         "page": "SpherePage",
         "main": "horizontalLayout_SphereMain",
         "columns": [
-            ("groupBox_SphereGeometry", "① 外形与材料",
-             ["#外形", "Diameter", "RecommendedSize", "Ratio", "Height", "Volume", "Area", "WindwardArea",
-              "#缝制与开片", "DivideNumber", "SewWidth", "SewArea",
-              "#膜材", "FilmUnitWeight", "FilmWeight", "FilmStrength", "SeamEfficiency",
-              "#帆配置", ("obj", "layout_SailType"), ("obj", "widget_PocketSail"), ("obj", "widget_WingSail")]),
-            ("groupBox_SphereMaterial", "② 场地·气体·浮力", _COMMON_COL2),
-            ("groupBox_SphereLoad", "③ 副气囊与重量清单", _COMMON_COL3),
-            ("groupBox_SphereCable", "④ 系留缆绳与风", [k for k in _COMMON_COL4 if k != "SurfaceRoughness"]),
+            ("groupBox_SphereGeometry", "① 外形与膜材",
+             ["#囊体几何外形", "Diameter", "RecommendedSize", "Ratio", "Height", "Volume", "Area", "WindwardArea",
+              "#裁剪与缝制工艺", "RollWidth", "DivideNumber", "SewWidth", "SewArea", "GoreMaxWidth", "CuttingPlanSummary", "WarpStrain", "WeftStrain",
+              "#主囊蒙皮材料", "FilmUnitWeight", "FilmWeight", "FilmStrength", "SeamEfficiency",
+              "#附加风帆配置", ("obj", "layout_SailType"), ("obj", "widget_PocketSail"), ("obj", "widget_WingSail")]),
+            ("groupBox_SphereMaterial", "② 环境与浮力", _COMMON_COL2),
+            ("groupBox_SphereLoad", "③ 副气囊", _COMMON_COL_AUX),
+            ("groupBox_SpherePayload", "④ 载荷与设备", _SPHERE_COL_PAYLOAD),
+            ("groupBox_SphereRopes", "⑤ 拉点与绳组", _SPHERE_COL_ROPES),
+            ("groupBox_SphereCable", "⑥ 风场与系留", [k for k in _COMMON_COL4 if k != "SurfaceRoughness"]),
         ],
     },
     "AirShip": {
         "page": "AirshipPage",
         "main": "horizontalLayout_AirShipMain",
         "columns": [
-            ("groupBox_AirShipGeometry", "① 外形与材料",
-             ["#外形", "Length", "RecommendedSize", "DLRatio", "CenterRatio", "Diameter", "Volume", "SurfaceArea", "WindwardArea",
-              "#缝制与开片", "DivideNumber", "SewWidth", "SewArea",
-              "#膜材", "FilmUnitWeight", "FilmWeight", "FilmStrength", "SeamEfficiency",
-              "#尾翼", ("obj", "widget_AirShipTail"), "FinCount", "FinAspect", "FinThickness", "FinPlanform", "FinSpan",
-              "FinChord", "FinAreaRatio", "FinVolumeGeo", "TailDragUsed",
-              "#气动与稳定性", "AoA", "CLAlpha", "InducedK", "CLAlphaUsed", "StabilityMargin"]),
-            ("groupBox_AirShipMaterial", "② 场地·气体·浮力", _COMMON_COL2),
-            ("groupBox_AirShipLoad", "③ 副气囊与重量清单", _AIRSHIP_COL3),
-            ("groupBox_AirShipCable", "④ 系留缆绳与风", [k for k in _COMMON_COL4 if k != "MoorRopeAngle"]),
+            ("groupBox_AirShipGeometry", "① 艇身与膜材",
+             ["#艇身线型与几何", "HullProfile", "Length", "RecommendedSize", "DLRatio", "CenterRatio", "Diameter", "Volume", "SurfaceArea", "WindwardArea", "HullCpCb", "HullBendingCap",
+              "#裁剪与缝制工艺", "RollWidth", "DivideNumber", "SewWidth", "SewArea", "GoreMaxWidth", "CuttingPlanSummary", "WarpStrain", "WeftStrain",
+              "#主囊蒙皮材料", "FilmUnitWeight", "FilmWeight", "FilmStrength", "SeamEfficiency",
+              "#尾翼选型与结构配平", "FinAreaRatioInput", "FinCount", "FinLayout", "FinPos", "FinAirfoil", "FinAspect", "FinThickness",
+              "FinTaperRatio", "FinSweepAngle", "FinStructure", "FinTube", "FinSkinUnitWeight", "FinTrimMode", "FinBallastPos",
+              "FinPlanform", "FinSpan", "FinChord", "FinRootTipChord",
+              "FinSpanRatio", "FinAreaRatio", "FinVolumeGeo", ("obj", "widget_AirShipTail"),
+              "FinTrimSummary", "TailDragUsed", "FinRe",
+              "#气动特性与静稳定性", "TetherPointPos", "AoA", "CLAlpha", "InducedK", "CLAlphaUsed", "StabilityMargin", "StabilityStatus"]),
+            ("groupBox_AirShipMaterial", "③ 环境与浮力", _COMMON_COL2),
+            ("groupBox_AirShipLoad", "④ 副气囊", _AIRSHIP_COL_AUX),
+            ("groupBox_AirShipPayload", "⑤ 载荷与设备", _AIRSHIP_COL_PAYLOAD),
+            ("groupBox_AirShipRopes", "⑥ 拉点与绳组", _AIRSHIP_COL_ROPES),
+            ("groupBox_AirShipCable", "⑦ 风场与系留", [k for k in _COMMON_COL4 if k != "MoorRopeAngle"]),
         ],
     },
 }
@@ -333,13 +471,15 @@ for _prefix in PLANS:
     PLANS[_prefix]["banner"] = [cell[0] for cell in HEADER_GRID]
     force = list(_RESULT_FORCE)
     moor = list(_RESULT_MOOR)
+    moor_title = "地面锚泊"
     if _prefix == "AirShip":
         force.insert(force.index("TotalHorizontalForce") + 1, "AeroLift")
-        moor = ["#锚泊风与浮力（阵风峰值）", "MoorSpeed", "MoorPressure", "MoorNetLift", "MoorDrag", "MoorAeroLift",
+        moor = ["#锚泊风场与净浮力（阵风峰值）", "MoorSpeed", "MoorPressure", "MoorNetLift", "MoorDrag", "MoorAeroLift",
                 "#头锥迎风锚泊受力", "MoorMainTension", "NoseRopeLoad",
-                "#头锥拉点", "MoorPullLoad", "MoorPullSF"]
-    PLANS[_prefix]["results"] = [("⑤-1 工作风 · 风与受力", force), ("⑤-2 工作风 · 姿态与强度", _RESULT_STATE),
-                                 ("⑤-3 生存风校核", _RESULT_SURV), ("⑤-4 锚泊校核", moor)]
+                "#头锥拉点强度", "MoorPullLoad", "MoorPullSF"]
+        moor_title = "头锥锚泊"
+    PLANS[_prefix]["results"] = [("工作风·受力", force), ("工作风·结构", _RESULT_STATE),
+                                 ("生存风校核", _RESULT_SURV), (moor_title, moor)]
 
 
 # ----------------------------------------------------------------- 布局工具
@@ -524,16 +664,26 @@ def _make_field(page, prefix, key, spec, recalc):
     if spec["kind"] == "rope_spec":
         # 绳组规格行：直径（mm，选绳自动显示）+ 破断力（kgf，选绳自动带入或手填）
         rope = key[:-len("Break")] if key.endswith("Break") else key
-        row.addWidget(QLabel(label_text, page))
+        lbl_text = label_text.strip()
+        if not lbl_text.startswith("└"):
+            lbl_text = f"└ {lbl_text}"
+        lbl = QLabel(lbl_text, page)
+        lbl.setProperty("subSpec", True)
+        row.addWidget(lbl)
         dia = QLineEdit(page)
         dia.setObjectName(f"{prefix}{rope}DiaLineEdit")
         dia.setReadOnly(True)
         dia.setPlaceholderText("自动")
-        dia.setMaximumWidth(64)
+        dia.setFixedWidth(74)
         setattr_ui(page, dia.objectName(), dia)
         row.addWidget(dia)
-        row.addWidget(QLabel("mm", page))
-        row.addWidget(QLabel("破断力：", page))
+        u_mm = QLabel("mm", page)
+        u_mm.setFixedWidth(32)
+        row.addWidget(u_mm)
+        lbl_brk = QLabel("破断力：", page)
+        lbl_brk.setFixedWidth(56)
+        lbl_brk.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row.addWidget(lbl_brk)
         field = QLineEdit(page)
         field.setObjectName(f"{prefix}{key}LineEdit")
         field.setStyleSheet(INPUT_STYLE)
@@ -542,8 +692,10 @@ def _make_field(page, prefix, key, spec, recalc):
         field.setProperty("autoBound", True)
         setattr_ui(page, field.objectName(), field)
         row.addWidget(field)
-        row.addWidget(QLabel("kgf", page))
-        for index, value in enumerate((3, 1, 0, 0, 3, 0)):
+        u_kgf = QLabel("kgf", page)
+        u_kgf.setFixedWidth(32)
+        row.addWidget(u_kgf)
+        for index, value in enumerate((0, 0, 0, 0, 1, 0)):
             row.setStretch(index, value)
         return row, field
     if spec["kind"] == "rope":
@@ -592,7 +744,10 @@ def _make_field(page, prefix, key, spec, recalc):
         for index, value in enumerate((1, 2, 2, 1, 2, 1)):
             row.setStretch(index, value)
         return row, field
-    row.addWidget(QLabel(label_text, page))
+    lbl = QLabel(label_text, page)
+    if label_text.lstrip().startswith("└"):
+        lbl.setProperty("subSpec", True)
+    row.addWidget(lbl)
     if spec["kind"] == "combo":
         field = QComboBox(page)
         field.setObjectName(f"{prefix}{key}ComboBox")
@@ -600,6 +755,8 @@ def _make_field(page, prefix, key, spec, recalc):
         field.setStyleSheet(INPUT_STYLE)
         if key == "WindTerrain":
             field.setCurrentIndex(1)
+        elif spec.get("default") and spec["default"] in spec["items"]:
+            field.setCurrentText(spec["default"])
         field.currentTextChanged.connect(recalc)
         setattr_ui(page, f"{prefix}{key}ComboBox", field)
     elif spec["kind"] == "text":
@@ -860,7 +1017,15 @@ def build_page(ui, prefix, recalc):
     rows = {}
     _SECTIONS[prefix] = []
     root = _vertical_root(page)
-    groups = [getattr(ui, name) for name, _, _ in plan["columns"]]
+    main = getattr(ui, plan["main"])
+    groups = []
+    for name, title, _ in plan["columns"]:
+        group = getattr(ui, name, None)
+        if group is None:
+            group, _ = _new_group(page, name, title)
+            setattr(ui, name, group)
+            main.addWidget(group)
+        groups.append(group)
 
     # 先按计划把全部行（含结论条、校核结果）取出并放入临时容器，再清空原分组，最后按序放回
     staging = {}
@@ -888,7 +1053,21 @@ def build_page(ui, prefix, recalc):
         _assemble_column(prefix, group.layout(), staging[name])
         group.layout().addStretch(1)
 
-    main = getattr(ui, plan["main"])
+    # 飞艇不设网兜：将原 ui_form 残留的 AirShipNetBag 控件取消勾选并隐藏
+    if prefix == "AirShip":
+        for suf in ("CheckBox", "LineEdit", "QuantityLineEdit", "Label", "UnitLabel"):
+            w_old = getattr(ui, f"AirShipNetBag{suf}", None)
+            if w_old is not None:
+                if hasattr(w_old, "setChecked"):
+                    w_old.setChecked(False)
+                w_old.hide()
+        lay_old = getattr(ui, "horizontalLayout_netBagAirship", None)
+        if lay_old is not None:
+            for idx_i in range(lay_old.count()):
+                w_i = lay_old.itemAt(idx_i).widget()
+                if w_i is not None:
+                    w_i.hide()
+
     for index in range(main.count()):
         main.setStretch(index, 1)
 

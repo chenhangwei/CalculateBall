@@ -44,15 +44,27 @@ def apply_zebra_stripes_to_layout(layout, row_counter):
                     child_layout.setSpacing(30)
                     continue
 
-                row_type = "even" if row_counter[0] % 2 == 0 else "odd"
-                
+                if child_layout.objectName() == "horizontalLayout_Section":
+                    # 遇到新的分节标题时，重置本节斑马纹计数，使每节首行统一从浅色起
+                    row_counter[0] = 0
+                    continue
+
+                # 规格子行（紧跟拉点/支绳主行的额定拉力、直径/破断力行）与上一主行保持同底色，形成双行视觉分组
+                lname = child_layout.objectName()
+                is_sub_spec_row = lname.endswith("Break") or lname.endswith("Rating")
+                if is_sub_spec_row and row_counter[0] > 0:
+                    row_type = "even" if (row_counter[0] - 1) % 2 == 0 else "odd"
+                else:
+                    row_type = "even" if row_counter[0] % 2 == 0 else "odd"
+                    row_counter[0] += 1
+
                 # 设置布局间距为0，让控件背景连成一片
                 # 特殊处理帆类型选择，保留间距
                 if child_layout.objectName() == "horizontalLayout_SailType":
                     child_layout.setSpacing(20)
                 else:
                     child_layout.setSpacing(0)
-                    
+
                 child_layout.setContentsMargins(0, 0, 0, 0)
                 # 为布局中的每个控件设置属性
                 for j in range(child_layout.count()):
@@ -64,7 +76,6 @@ def apply_zebra_stripes_to_layout(layout, row_counter):
                             # 强制更新样式
                             widget.style().unpolish(widget)
                             widget.style().polish(widget)
-                row_counter[0] += 1
             else:
                 # 递归处理嵌套布局（如垂直布局）
                 apply_zebra_stripes_to_layout(child_layout, row_counter)
@@ -78,27 +89,12 @@ def apply_zebra_stripes_to_groupbox(groupbox):
 
 def apply_zebra_stripes(ui):
     """为所有页面应用斑马纹效果"""
-    # 气球页
-    if hasattr(ui, 'groupBox_SphereGeometry'):
-        apply_zebra_stripes_to_groupbox(ui.groupBox_SphereGeometry)
-    if hasattr(ui, 'groupBox_SphereMaterial'):
-        apply_zebra_stripes_to_groupbox(ui.groupBox_SphereMaterial)
-    if hasattr(ui, 'groupBox_SphereLoad'):
-        apply_zebra_stripes_to_groupbox(ui.groupBox_SphereLoad)
-    if hasattr(ui, 'groupBox_SphereCable'):
-        apply_zebra_stripes_to_groupbox(ui.groupBox_SphereCable)
-    
-    # 飞艇页
-    if hasattr(ui, 'groupBox_AirShipGeometry'):
-        apply_zebra_stripes_to_groupbox(ui.groupBox_AirShipGeometry)
-    if hasattr(ui, 'groupBox_AirShipMaterial'):
-        apply_zebra_stripes_to_groupbox(ui.groupBox_AirShipMaterial)
-    if hasattr(ui, 'groupBox_AirShipLoad'):
-        apply_zebra_stripes_to_groupbox(ui.groupBox_AirShipLoad)
-    if hasattr(ui, 'groupBox_AirShipCable'):
-        apply_zebra_stripes_to_groupbox(ui.groupBox_AirShipCable)
+    # 气球页与飞艇页全部输入列及校核明细列
     for prefix in ("Sphere", "AirShip"):
-        for suffix in ("Result1", "Result2", "Result3"):
+        for suffix in (
+            "Geometry", "TailAero", "Material", "Load", "Payload", "Ropes", "Cable",
+            "Result1", "Result2", "Result3", "Result4",
+        ):
             group = getattr(ui, f"groupBox_{prefix}{suffix}", None)
             if group is not None:
                 apply_zebra_stripes_to_groupbox(group)

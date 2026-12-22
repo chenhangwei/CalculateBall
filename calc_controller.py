@@ -5,12 +5,15 @@ import math
 
 from PyQt5.QtCore import QTimer
 
+import aerostat_cutting
 import aerostat_drag
 import aerostat_tail
+import aerostat_thermal
 from aerostat_model import (BOTTOM_ANGLE_WARNING_DEG, CableSpec, DesignInputs, MooringSpec, Requirements, RopeStage,
-                            analyze, hull_aero_areas, recommend_aerostat_size)
-from aerostat_physics import (KGF_PER_KN, actual_temperature, aux_ratio_from_fill, calculate_corrected_air_density,
-                              kg_to_kn, kn_to_kg, recommend_auxiliary_ratio, recommend_divide_number)
+                            analyze, hull_aero_areas, recommend_aerostat_size, resolve_thermal_state)
+from aerostat_physics import (KGF_PER_KN, actual_temperature, aux_ratio_from_fill, calculate_buoyant_lift,
+                              calculate_corrected_air_density, kg_to_kn, kn_to_kg, recommend_auxiliary_ratio,
+                              recommend_divide_number)
 from aerostat_wind import (DEFAULT_UPPER_WIND_SHEAR, MODE_REF10, MODE_TABLE, MODE_TARGET, WindProfile, beaufort_level,
                            beaufort_name, beaufort_text, gradient_height, gust_factor, parse_profile_table)
 from Airship import Airship
@@ -146,7 +149,12 @@ def sync_divide_number(prefix, diameter_m):
     combo = widget(prefix, "DivideNumber")
     if combo is None:
         return
-    target = str(recommend_divide_number(diameter_m))
+    roll_w = number(prefix, "RollWidth", None)
+    sew_w = float(widget(prefix, "SewWidth").currentText()) if widget(prefix, "SewWidth") else 40.0
+    rec = None
+    if roll_w is not None and roll_w > 0:
+        rec = aerostat_cutting.recommend_divide_by_roll_width(diameter_m, roll_w, sew_w)
+    target = str(rec if rec is not None else recommend_divide_number(diameter_m))
     if combo.findText(target) < 0:
         combo.addItem(target)
     if combo.currentText() != target:
@@ -155,6 +163,27 @@ def sync_divide_number(prefix, diameter_m):
             combo.setCurrentText(target)
         finally:
             combo.blockSignals(False)
+
+
+def _update_cutting_outputs(prefix, diameter_m, meridian_m, surface_m2, sew_m2, divide_n, sew_width_mm):
+    roll_w = number(prefix, "RollWidth", None)
+    plan = aerostat_cutting.calculate_cutting_plan(
+        diameter_m, meridian_m, surface_m2, sew_m2, divide_n, sew_width_mm, roll_width_m=roll_w
+    )
+    if plan["roll_width_m"] is None:
+        put(prefix, "GoreMaxWidth", f"{plan['blank_gore_width_m']:.3f}（净 {plan['net_gore_width_m']:.3f}）")
+        put(prefix, "CuttingPlanSummary", f"单瓣长 {plan['gore_length_m']:.2f} m（输入门幅可算套裁备料）")
+    elif not plan["fits_roll"]:
+        put(prefix, "GoreMaxWidth",
+            f"{plan['blank_gore_width_m']:.3f} > 门幅 {plan['roll_width_m']:.2f}！", STYLE_BAD)
+        rec = aerostat_cutting.recommend_divide_by_roll_width(diameter_m, plan["roll_width_m"], sew_width_mm)
+        put(prefix, "CuttingPlanSummary", f"超门幅！建议开片数 ≥ {rec} 片", STYLE_BAD)
+    else:
+        put(prefix, "GoreMaxWidth",
+            f"{plan['blank_gore_width_m']:.3f}（占门幅 {plan['width_usage'] * 100:.0f}%）", STYLE_OK)
+        put(prefix, "CuttingPlanSummary",
+            f"套裁利用率 {plan['nesting_efficiency'] * 100:.0f}% · 备料 {plan['material_buy_area_m2']:.1f}㎡ / {plan['roll_length_m']:.1f}m",
+            STYLE_OK)
 
 
 def _set_auto_size(prefix, key, value):
@@ -261,6 +290,8 @@ NOSE_STAGES = ["NoseRope"]                                               # 头�
 
 
 def equipment_mass(prefix, name):
+    if prefix == "AirShip" and name == "NetBag":
+        return 0.0
     box = getattr(ui, f"{prefix}{name}CheckBox", None)
     if box is not None and not box.isChecked():
         return 0.0
@@ -417,12 +448,21 @@ def resolve_drag(prefix, kind, diameter, length=None, surface=None, volume=None,
 
 
 def build_cable_and_requirements(prefix):
+    viv_widget = widget(prefix, "CableVivMode")
+    viv_text = viv_widget.currentText() if viv_widget is not None else ""
+    if "VIV" in viv_text:
+        viv_mode = "bare_viv"
+    elif "导流" in viv_text:
+        viv_mode = "faired"
+    else:
+        viv_mode = "none"
     cable = CableSpec(
         diameter_m=number(prefix, "CableDiameter", 5.0) / 1000.0,
         unit_weight_kg_m=number(prefix, "CableUnitWeight", 0.026),
         drag_coeff=number(prefix, "CableDragCoeff", 1.2),
         breaking_force_kn=kg_to_kn(number(prefix, "CableBreakingForce", 0.0)),
         strength_factor=number(prefix, "CableStrengthFactor", 0.8),
+        viv_mode=viv_mode,
     )
     requirements = Requirements(
         cable_sf=number(prefix, "RequiredSafetyFactor", 4.0),
@@ -452,6 +492,21 @@ def common_inputs(prefix, geometry, shape, fixed_mass, drag_area, lift_area, fil
     if fill_fraction is not None and not 0.0 < fill_fraction <= 1.0:
         raise ValueError("气体充盈度应在 0～1 之间")
     tether_stages, mooring = build_rope_system(prefix, max_radius)
+    sh_widget = widget(prefix, "AutoSuperheat")
+    sh_text = sh_widget.currentText() if sh_widget is not None else ""
+    auto_superheat = "自动热平衡" in sh_text
+    alpha_solar, emissivity_ir, transmittance_solar = 0.22, 0.85, 0.08
+    if "银色" in sh_text:
+        alpha_solar, emissivity_ir, transmittance_solar = 0.16, 0.30, 0.00
+    elif "浅灰" in sh_text:
+        alpha_solar, emissivity_ir, transmittance_solar = 0.35, 0.88, 0.03
+    elif "深色" in sh_text:
+        alpha_solar, emissivity_ir, transmittance_solar = 0.60, 0.90, 0.00
+    albedo_widget = widget(prefix, "SurfaceAlbedo")
+    albedo_text = albedo_widget.currentText() if albedo_widget is not None else ""
+    surface_albedo = aerostat_thermal.SURFACE_ALBEDO_PRESETS.get(albedo_text, 0.20)
+    solar_irradiance = number(prefix, "SolarIrradiance", 950.0)
+    thermal_wind = number(prefix, "ThermalWind", 0.8)
     return DesignInputs(
         shape=shape, volume=geometry["volume"], surface_area=geometry["surface"], max_radius=max_radius,
         aux_geometry=geometry["aux_geometry"], aux_unit_weight=aux_film, fixed_mass=fixed_mass,
@@ -471,6 +526,15 @@ def common_inputs(prefix, geometry, shape, fixed_mass, drag_area, lift_area, fil
         load_nonuniformity=number(prefix, "LoadNonUniformity", 1.25),
         pull_point_rating_kn=kg_to_kn(number(prefix, "PullRating", 0.0)),
         tether_stages=tether_stages, mooring=mooring, rope_strength_factor=cable.strength_factor,
+        auto_superheat=auto_superheat, film_alpha_solar=alpha_solar, film_emissivity_ir=emissivity_ir,
+        film_transmittance_solar=transmittance_solar, solar_irradiance_w_m2=solar_irradiance,
+        surface_albedo=surface_albedo, thermal_wind_m_s=thermal_wind,
+        bridle_fore_angle_deg=number(prefix, "BridleForeAngle", None),
+        bridle_aft_angle_deg=number(prefix, "BridleAftAngle", None),
+        fan_q_max_m3_h=number(prefix, "FanQMax", None),
+        fan_p_max_kpa=(lambda v: None if v is None else v / 1000.0)(number(prefix, "FanPMax", None)),
+        bottle_pressure_mpa=number(prefix, "BottlePressure", 14.0),
+        fill_loss_pct=number(prefix, "FillLossPct", 5.0),
     )
 
 
@@ -489,8 +553,8 @@ def explicit_fill(inp):
 
 
 def update_auto_aux_ratio(prefix, altitude, height, temp, temp_diff, superheat, fill_temp=None, leak_ratio=0.0,
-                          fill=None, margin=0.05):
-    """未手动修改时自动设定副气囊比例：指定了充盈度 → 1 − 充盈度 + 余量；否则按高度、温差、逸出量推荐。"""
+                          fill=None, margin=0.05, night_supercool_k=0.0, extra_ratio=0.0):
+    """未手动修改时自动设定副气囊比例：指定了充盈度 → 1 − 充盈度 + 余量；否则按高度、温差、过热/过冷、逸出量与充氦尾翼推荐。"""
     state = _aux_state[prefix]
     if state["manual"]:
         return
@@ -498,7 +562,10 @@ def update_auto_aux_ratio(prefix, altitude, height, temp, temp_diff, superheat, 
         ratio = aux_ratio_from_fill(fill, margin)
         ratio = math.ceil(ratio * 100.0 - 1e-9) / 100.0
     else:
-        recommended = recommend_auxiliary_ratio(altitude, height, temp, temp_diff, superheat, fill_temp, leak_ratio)
+        recommended = recommend_auxiliary_ratio(
+            altitude, height, temp, temp_diff, superheat, fill_temp, leak_ratio,
+            night_supercool_k=night_supercool_k, extra_ratio=extra_ratio,
+        )
         ratio = min(math.ceil(recommended * 100.0 - 1e-9) / 100.0, 0.8)
     state["updating"] = True
     widget(prefix, "AuxiliaryAirbagRatio").setText(fmt(min(ratio, 0.95)))
@@ -609,6 +676,43 @@ def show_results(prefix, inp, res, geometry):
     put(prefix, "TargetFillEnd", fmt(gas["fill_target_end_raw"], 3), STYLE_WARN if inp.stay_days > 0 and gas["leak_volume"] > 0 else "")
     put(prefix, "AuxAirCold", fmt(gas["aux_air_cold"]))
     put(prefix, "AuxFlow", fmt(gas["aux_flow_m3_min"]))
+    fan = res.get("ballonet_fan")
+    if fan is not None and fan.get("q_req_m3_h", 0.0) > 0:
+        cool_q = fan.get("q_req_cooling_m3_h", 0.0)
+        cool_tag = f" / 骤冷 {cool_q:.0f}" if cool_q > 1.0 else ""
+        if fan.get("q_avail_m3_h") is not None:
+            ok_tag = "满足" if fan.get("fan_ok") else "不足"
+            put(prefix, "FanRecommend",
+                f"{ok_tag} ({fan['q_avail_m3_h']:.0f}/{fan['q_req_m3_h']:.0f} m³/h{cool_tag}, 极限降速 {fan['max_safe_descent_m_s']:.2f} m/s)",
+                STYLE_OK if fan.get("fan_ok") else STYLE_BAD)
+        else:
+            put(prefix, "FanRecommend",
+                f"建议 Q≥{fan['recommended_q_max_m3_h']:.0f} m³/h @ P≥{fan['recommended_p_max_kpa'] * 1000:.0f} Pa"
+                + (f"（含骤冷 {cool_q:.0f}）" if cool_q > 1.0 else ""))
+    else:
+        put(prefix, "FanRecommend", "—")
+    thermal = res.get("thermal")
+    if thermal is not None:
+        put(prefix, "ThermalSummary",
+            f"日 {thermal['day_superheat_k']:+.1f} K / 夜 {thermal['night_supercool_k']:+.1f} K · 膜顶 {thermal['film_max_temp_c']:.1f} ℃",
+            STYLE_WARN if thermal["day_superheat_k"] >= 18.0 or thermal["film_max_temp_c"] >= 65.0 else STYLE_OK)
+    else:
+        put(prefix, "ThermalSummary", f"手动超温 {inp.superheat_k:+.1f} K（未计夜间过冷）")
+    hc = res.get("helium_charge")
+    if hc is not None:
+        tail_note = f"（含尾翼 {hc['extra_gas_volume_m3']:.1f}）" if hc["extra_gas_volume_m3"] > 0.05 else ""
+        put(prefix, "PrechargeVolume",
+            f"现场 {hc['fill_volume_site_m3']:.1f} m³{tail_note} · {hc['fill_volume_nm3']:.1f} Nm³ ({hc['fill_volume_sm3']:.1f} Sm³) · {hc['fill_mass_kg']:.1f} kg")
+        put(prefix, "BottleYield",
+            f"现场 {hc['bottle_usable_site_m3']:.2f} m³/瓶 · {hc['bottle_usable_nm3']:.2f} Nm³/瓶 (Z={hc['bottle_z_full']:.3f})")
+        makeup_note = f" + 滞空补气 {hc['makeup_bottles']} 瓶" if hc["makeup_bottles"] > 0 else ""
+        put(prefix, "BottleCount",
+            f"{hc['bottles_required']} 瓶（精确 {hc['bottles_exact']:.1f} · 钢瓶毛重 {hc['cylinder_gross_weight_kg']:.0f} kg{makeup_note}）",
+            STYLE_OK)
+    else:
+        put(prefix, "PrechargeVolume", "—（热空气无需高压气瓶）")
+        put(prefix, "BottleYield", "—")
+        put(prefix, "BottleCount", "—")
     put(prefix, "AuxAirTarget", fmt(gas["aux_air_target"]))
     put(prefix, "AuxExchange", fmt(gas["aux_exchange"]))
     put(prefix, "AuxiliaryAirbagHeight", fmt(gas["aux_height"]))
@@ -616,7 +720,7 @@ def show_results(prefix, inp, res, geometry):
     put(prefix, "AuxiliaryAirbagArea", fmt(gas["aux_area"]))
     put(prefix, "AuxiliaryAirbagWeight", fmt(gas["aux_mass"]))
     put(prefix, "TotalEscapeVolume", fmt(gas["leak_volume"], 4))
-    put(prefix, "Temperature", fmt(inp.field_temp_c - 0.00649 * inp.target_height))
+    put(prefix, "Temperature", fmt(actual_temperature(inp.altitude + inp.target_height, inp.altitude, inp.field_temp_c)))
     put(prefix, "UnitLift", fmt(gas["unit_lift_kg_m3"], 3))
     put(prefix, "TotalLift", fmt(gas["field_total_lift_kg"]))
     put(prefix, "AltitudeLoss", fmt(gas["altitude_loss_kg"]))
@@ -660,12 +764,32 @@ def show_results(prefix, inp, res, geometry):
     film = work["film"]
     put(prefix, "ReqOverPressure", fmt(film["required_kpa"] * 1000.0, 1))
     put(prefix, "FilmStress", _text_or_dash(None if film["stress"] is None else film["stress"] * 0.05, 3))
+    head_pa = (film.get("hydrostatic_head_kpa") or 0.0) * 1000.0
+    top_sf = film.get("top_sf")
+    put(prefix, "HydrostaticHead",
+        f"+{head_pa:.0f} Pa / SF {top_sf:.2f}" if top_sf is not None else f"+{head_pa:.0f} Pa",
+        _sf_style(top_sf, req.film_sf) if top_sf is not None else "")
+    bending = work.get("bending")
+    if bending is not None and bending.get("wrinkle_sf") is not None:
+        w_sf = bending["wrinkle_sf"]
+        put(prefix, "WrinkleSF", f"{w_sf:.2f} ({bending['m_max_knm']:.1f}/{bending['m_crit_knm']:.1f} kN·m)",
+            STYLE_BAD if w_sf < 1.0 else (STYLE_WARN if w_sf < 1.5 else STYLE_OK))
+    else:
+        put(prefix, "WrinkleSF", "—")
     put(prefix, "FilmSF", _text_or_dash(film["sf"], empty="未输入（①列）"),
         _sf_style(film["sf"], req.film_sf) if film["sf"] is not None else STYLE_WARN)
     pull_empty = "未设拉点（③列）" if work["pull"]["load"] is None else "未输入（④列）"
     put(prefix, "PullLoad", _text_or_dash(kgf(work["pull"]["load"]), 1, empty="未设拉点（③列）"))
     put(prefix, "PullSF", _text_or_dash(work["pull"]["sf"], empty=pull_empty),
         _sf_style(work["pull"]["sf"], req.film_sf) if work["pull"]["sf"] is not None else STYLE_WARN)
+    asym = work.get("bridle_asym")
+    if asym is not None:
+        slack_txt = " [前索松弛!]" if asym.get("fore_slack") else ""
+        put(prefix, "BridleAsymLoad",
+            f"前 {kgf(asym['fore_leg_kn']):.1f} / 后 {kgf(asym['aft_leg_kn']):.1f} kgf{slack_txt}",
+            STYLE_WARN if asym.get("fore_slack") else "")
+    else:
+        put(prefix, "BridleAsymLoad", "—")
 
     s_mean = survival["mean"]
     put(prefix, "SurvSpeedTarget", fmt(survival["wind"]["speed_target"], 1))
@@ -703,9 +827,15 @@ def show_results(prefix, inp, res, geometry):
     text, style = _conclusion(work, gas_notes, missing, gas["alarms"])
     put(prefix, "Conclusion", text, style)
     widget(prefix, "Conclusion").setToolTip(text)
-    text, style = _conclusion(survival, [], [], gas["alarms"])
-    put(prefix, "SurvConclusion", text, style)
-    widget(prefix, "SurvConclusion").setToolTip(text)
+    surv_failures = list(gas["alarms"]) + list(survival["failures"])
+    if surv_failures:
+        surv_text, surv_style = "不合格：" + "；".join(surv_failures), STYLE_BAD
+        surv_tip = surv_text
+    else:
+        surv_text, surv_style = "合格", STYLE_OK
+        surv_tip = "合格（" + "；".join(survival["warnings"]) + "）" if survival["warnings"] else "合格"
+    put(prefix, "SurvConclusion", surv_text, surv_style)
+    widget(prefix, "SurvConclusion").setToolTip(surv_tip)
 
     if gas["alarms"]:
         wind_text = "无效（存在充盈度/副气囊报警，请先解决）"
@@ -780,6 +910,8 @@ def _push_diagrams(prefix, inp, res, geometry):
              ("主气囊容积", f"{volume - aux_volume:.1f} m³"), ("副气囊面积", f"{aux_area:.1f} m²")]
     shape["info"] = info
     panel.shape.set_data(shape)
+    if getattr(panel, "tail", None) is not None and "tail_panel" in geometry:
+        panel.tail.set_data(geometry["tail_panel"])
 
     target = inp.target_height
     z_max = max(math.ceil(target * 1.3 / 10.0) * 10.0, 30.0)
@@ -805,6 +937,8 @@ def _push_diagrams(prefix, inp, res, geometry):
     items = [("场地总浮升力", gas["field_total_lift_kg"], "total")]
     items += [(label, abs(delta), "gain" if delta > 0 else "loss") for _, label, delta in gas["lift_steps"]
               if abs(delta) >= 0.05]
+    if gas.get("tail_lift_kg", 0.0) >= 0.05:
+        items.append(("尾翼充氦浮力", gas["tail_lift_kg"], "gain"))
     items += [("毛浮力", gas["lift_governing_kg"], "total")]
     items += [(name, kg, "loss") for name, kg in geometry["budget"] if kg > 1e-9]
     items += [("副气囊膜材", gas["aux_mass"], "loss"), ("静净浮力", res["static_net_kg"], "total")]
@@ -817,6 +951,9 @@ def _push_diagrams(prefix, inp, res, geometry):
         items += [("缆绳重量/风阻", res["static_net_kg"] + max(aero, 0.0) - net_after, "loss"), ("锚点净浮力", net_after, "total")]
     panel.budget.set_data({"items": items})
     panel.volume.set_data({"states": gas["volume_states"], "volume": geometry["volume"], "capacity": gas["aux_volume"]})
+    studio = getattr(ui, "DesignStudioPage", None)
+    if studio is not None:
+        studio.refresh_from_controller(prefix)
 
 
 _REASONS = (("超重", "浮力不足"), ("拖地", "浮力不足"), ("主系留缆安全系数", "主系留缆强度"), ("缆绳安全系数", "缆绳强度"),
@@ -850,8 +987,10 @@ def _make_candidate_builder(prefix):
     sew_width = float(widget(prefix, "SewWidth").currentText())
     film_unit = number(prefix, "FilmUnitWeight", 0.2)
     accessories, ropes, pull_count = mass_budget(prefix)
+    nose_mass = equipment_mass(prefix, "NoseCone") if prefix == "AirShip" else 0.0
     other = number(prefix, "OtherWeight", 0.0) or 0.0
     customer = number(prefix, "CustomerLoad", 0.0) or 0.0
+    movable_payload = max(customer + accessories - nose_mass, 0.0)
     payload_total = customer + other + accessories + ropes
     aux_margin = number(prefix, "AuxMargin", 0.05)
     speed_h, density_h, temp_h, q_h, fitting, over_p = _drag_env(prefix)
@@ -908,13 +1047,33 @@ def _make_candidate_builder(prefix):
         base_size = number(prefix, "Length", 20.0)
         base_dl = number(prefix, "DLRatio", 0.30)
         center_ratio = number(prefix, "CenterRatio", 0.30)
-        tail_area_ratio = number(prefix, "TailSurfaceAreaRatio", 0.31) if widget(prefix, "TailSurfaceAreaRatio") else 0.31
-        aoa = number(prefix, "AOA", 5.0)
-        manual_tail_cd = number(prefix, "TailDragCoefficient", None)
+        fin_area_v23 = number(prefix, "FinAreaRatioInput", None)
+        hull_prof_w = widget(prefix, "HullProfile")
+        hull_profile = hull_prof_w.currentText() if hull_prof_w is not None else "两段半椭球（通用·系留/飞行）"
+        tether_pos = number(prefix, "TetherPointPos", 0.40)
+        aoa_typed = number(prefix, "AoA", None)
+        aoa = 5.0 if aoa_typed is None else aoa_typed
+        manual_tail_cd = number(prefix, "TailDragCoeff", None)
         manual_cl, manual_k = number(prefix, "CLAlpha", None), number(prefix, "InducedK", None)
-        fin_count = number(prefix, "FinCount", 4.0)
-        fin_aspect = number(prefix, "FinAspect", 1.0)
+        fin_aspect = number(prefix, "FinAspect", 0.75)
         fin_thickness = number(prefix, "FinThickness", 0.15)
+        fin_taper = number(prefix, "FinTaperRatio", 0.55)
+        fin_sweep = number(prefix, "FinSweepAngle", 42.0)
+        fin_airfoil_w = widget(prefix, "FinAirfoil")
+        fin_airfoil = fin_airfoil_w.currentText() if fin_airfoil_w is not None else "NACA 0015"
+        fin_layout_w = widget(prefix, "FinLayout")
+        fin_layout = fin_layout_w.currentText() if fin_layout_w is not None else "十字型 (+)"
+        fin_count = 3.0 if ("倒 Y" in fin_layout or "120" in fin_layout) else 4.0
+        fin_struct_w = widget(prefix, "FinStructure")
+        fin_structure = fin_struct_w.currentText() if fin_struct_w is not None else "气囊式（充氦气）"
+        fin_tube_w = widget(prefix, "FinTube")
+        tube_map = {t["label"]: t["unit_weight"] for t in aerostat_tail.load_tail_tubes()}
+        fin_tube_wt = tube_map.get(fin_tube_w.currentText() if fin_tube_w is not None else "", 0.073)
+        fin_trim_w = widget(prefix, "FinTrimMode")
+        fin_trim_mode = fin_trim_w.currentText() if fin_trim_w is not None else "设备前移配平（不加死重）"
+        fin_ballast_pos = number(prefix, "FinBallastPos", 0.10)
+        fin_skin_wt = number(prefix, "FinSkinUnitWeight", 0.05)
+        fin_pos_ratio = number(prefix, "FinPos", None)
         ks = number(prefix, "SurfaceRoughness", 0.3)
         base_inp = common_inputs(prefix, {"volume": 1.0, "surface": 1.0, "aux_geometry": lambda r: (0.0, 0.0)},
                                  "airship", 0.0, 0.0, 0.0, film_unit, 1.0)
@@ -925,27 +1084,44 @@ def _make_candidate_builder(prefix):
             f_str = film_entry.strength_n5cm if film_entry is not None else base_inp.film_strength_n5cm
             r_dl = base_dl if dl_ratio is None else dl_ratio
             d = size * r_dl
-            sh = Airship(size, r_dl, center_ratio, recommend_divide_number(d), sew_width)
+            sh = Airship(size, r_dl, center_ratio, recommend_divide_number(d), sew_width, profile=hull_profile)
             vol, surf, sew_a = sh.calculate_volume(), sh.calculate_surface_area(), sh.calculate_sewArea()
             windw = (d / 2) ** 2 * math.pi
             f_mass = f_unit * (surf + sew_a)
             cd = manual_cd if manual_cd is not None else aerostat_drag.airship_design(
                 size, d, surf, vol, speed_h, density_h, temp_h, ks, fitting, over_p, q_h).cd
-            t_res = aerostat_tail.design_tail(vol, size, d, surf, surf * tail_area_ratio, fin_count, fin_aspect,
-                                              fin_thickness, speed_h, density_h, temp_h, cd * windw, aoa,
-                                              manual_tail_cd)
+            t_res = aerostat_tail.design_tail_v23(
+                vol, size, d, surf, fin_area_v23, fin_count, fin_aspect, fin_thickness,
+                speed_h, density_h, temp_h, cd * windw, aoa, manual_tail_cd, fin_taper, fin_sweep, fin_airfoil, fin_layout,
+                fin_pos_ratio=fin_pos_ratio,
+            )
+            tm = aerostat_tail.tail_mass_and_trim(
+                t_res, sh.a1, sh.a2, f_unit, fin_structure, fin_tube_wt, fin_trim_mode, fin_ballast_pos,
+                x_cb_override=sh.buoyancy_center(), nose_cone_mass=nose_mass, movable_payload_mass=movable_payload,
+                skin_unit_weight=fin_skin_wt,
+            )
             if manual_cl is not None or manual_k is not None:
                 l_area, d_extra = hull_aero_areas(vol, aoa, 1.2 if manual_cl is None else manual_cl,
                                                   0.4 if manual_k is None else manual_k)
             else:
                 l_area, d_extra = t_res["lift_area"], t_res["drag_extra_area"]
             d_area = cd * windw + t_res["profile_area"] + d_extra
+            fixed_m = f_mass + payload_total + tm["total_added_mass"]
+            aero_cb = aerostat_tail.make_airship_aero_callback(
+                vol, size, d, sh.buoyancy_center(), tether_pos * size, cd * windw, t_res,
+                total_weight_kn=kg_to_kn(fixed_m), manual_aoa_deg=aoa_typed,
+                manual_cl=manual_cl, manual_k=manual_k,
+            )
+            mem_prof = None if "两段半椭球" in sh.profile else (sh.radius_at, -sh.a1, sh.a2)
             t_inp = dataclasses.replace(
                 base_inp,
                 volume=vol, surface_area=surf, max_radius=sh.b,
                 membrane_shapes=[(sh.b, sh.a1), (sh.b, sh.a2)],
+                membrane_profile=mem_prof,
+                aero_at_q=aero_cb,
                 aux_geometry=lambda r, s=sh: s.auxiliary_geometry(r, 80),
-                fixed_mass=f_mass + payload_total,
+                fixed_mass=fixed_m,
+                extra_gas_volume_m3=tm["helium_vol"],
                 drag_area=d_area, lift_area=l_area,
                 cable=cable_spec, film_strength_n5cm=f_str,
             )
@@ -1115,16 +1291,83 @@ def open_sizing_dialog(prefix, default_category=None):
             progress_cb=prog_cb,
         )
 
+    try:
+        from PyQt5.QtWidgets import QApplication
+        parent_win = QApplication.activeWindow()
+    except Exception:
+        parent_win = None
     dlg = SizingDialog(
         prefix=prefix, mission_summary=summary, runner_fn=_run,
         apply_fn=lambda rec: _apply_sizing_record(prefix, rec),
         default_category=default_category,
-        parent=getattr(ui, f"{prefix}Diagrams", None),
+        parent=parent_win or getattr(ui, f"{prefix}Diagrams", None),
     )
     dlg.exec_()
 
 
+def _bind_airfoil_combo():
+    combo = widget("AirShip", "FinAirfoil")
+    thick = widget("AirShip", "FinThickness")
+    if combo is None or thick is None:
+        return
+    guard = {"busy": False}
+
+    def _on_airfoil(text):
+        if guard["busy"]:
+            return
+        val = aerostat_tail.AIRFOIL_PROFILES.get(text)
+        if val is not None:
+            guard["busy"] = True
+            thick.setText(f"{val:g}")
+            guard["busy"] = False
+
+    def _on_thick(text):
+        if guard["busy"]:
+            return
+        try:
+            v = float(text)
+        except ValueError:
+            return
+        guard["busy"] = True
+        matched = next((k for k, tv in aerostat_tail.AIRFOIL_PROFILES.items() if tv is not None and abs(tv - v) < 1e-4), "自定义 t/c")
+        combo.setCurrentText(matched)
+        guard["busy"] = False
+
+    combo.currentTextChanged.connect(_on_airfoil)
+    thick.textChanged.connect(_on_thick)
+
+
+def _bind_tail_mode_controls():
+    struct_w = widget("AirShip", "FinStructure")
+    tube_w = widget("AirShip", "FinTube")
+    skin_w = widget("AirShip", "FinSkinUnitWeight")
+    trim_w = widget("AirShip", "FinTrimMode")
+    ballast_w = widget("AirShip", "FinBallastPos")
+    if struct_w is None:
+        return
+
+    def _sync():
+        s = struct_w.currentText()
+        is_frame = s == "框架式（骨架+蒙皮）"
+        is_ideal = s == "理想抵消（不计入总重）"
+        if tube_w is not None:
+            tube_w.setEnabled(is_frame)
+        if skin_w is not None:
+            skin_w.setEnabled(is_frame)
+        if trim_w is not None:
+            trim_w.setEnabled(not is_ideal)
+        if ballast_w is not None and trim_w is not None:
+            ballast_w.setEnabled((not is_ideal) and trim_w.currentText() == "前部配重（计入总重）")
+
+    struct_w.currentTextChanged.connect(_sync)
+    if trim_w is not None:
+        trim_w.currentTextChanged.connect(_sync)
+    _sync()
+
+
 def connect_diagrams():
+    _bind_airfoil_combo()
+    _bind_tail_mode_controls()
     for prefix in ("Sphere", "AirShip"):
         panel = getattr(ui, f"{prefix}Diagrams", None)
         if panel is not None:
@@ -1141,8 +1384,10 @@ def _trial_aux_ratio(prefix, inp, margin):
     if fill is not None:
         ratio = math.ceil(aux_ratio_from_fill(fill, margin) * 100.0 - 1e-9) / 100.0
     else:
+        extra_r = (inp.extra_gas_volume_m3 / inp.volume) if (inp.volume > 0 and inp.extra_gas_volume_m3 > 0) else 0.0
         rec = recommend_auxiliary_ratio(inp.altitude, inp.target_height, inp.field_temp_c, inp.temp_diff_c,
-                                        inp.superheat_k, inp.fill_temp_c, leak_ratio_of(inp))
+                                        inp.superheat_k, inp.fill_temp_c, leak_ratio_of(inp),
+                                        night_supercool_k=inp.night_supercool_k, extra_ratio=extra_r)
         ratio = min(math.ceil(rec * 100.0 - 1e-9) / 100.0, 0.8)
     return min(ratio, 0.95)
 
@@ -1243,7 +1488,38 @@ def SphereCalculate():
         surface = sphere.Calculate_surface_area()
         windward = sphere.Calculate_windwardArea()
         sew = sphere.Calculate_sewArea()
+        _update_cutting_outputs(prefix, diameter, sphere.meridian_length(), surface, sew,
+                                float(widget(prefix, "DivideNumber").currentText()), sew_width)
         film_mass = film_unit * (surface + sew)
+
+        # 气球倒置西瓜网兜参数化计算（环向结=网兜开片数、菱形边长默认0.8m、纵向结自动满足>2/3球高）
+        net_gores = number(prefix, "NetBagGores", None)
+        net_mesh_side = number(prefix, "NetBagMeshSide", 0.8) or 0.8
+        net_axial = number(prefix, "NetBagAxialKnots", None)
+        net_rope_uwt = number(prefix, "NetBagRopeUnitWeight", 0.0) or 0.0
+        net_rope_diam = number(prefix, "NetBagRopeDiameter", 0.0) or 0.0
+        net_spec = sphere.net_bag_spec(
+            gores=net_gores,
+            mesh_side_m=net_mesh_side,
+            axial_knots=net_axial,
+            rope_unit_weight_kg_m=net_rope_uwt,
+            rope_diameter_mm=net_rope_diam,
+        )
+        cov_pct = net_spec["cover_height_ratio"] * 100.0
+        cov_note = "合格(>66.7%)" if net_spec["cover_ok"] else f"偏短(建议≥{net_spec['min_axial_knots']}结)"
+        tight_note = " · 赤道偏紧" if net_spec["equator_tight"] else ""
+        put(prefix, "NetBagCoverInfo",
+            f"环{net_spec['ring_knots']}×纵{net_spec['axial_knots']}结(共{net_spec['total_knots']}结) · 包覆{cov_pct:.1f}% {cov_note}{tight_note}")
+        put(prefix, "NetBagTotalLength", fmt(net_spec["total_length_m"], 1))
+        put(prefix, "NetBagTotalWeight", fmt(net_spec["total_weight_kg"], 2))
+        if net_rope_uwt > 0:
+            net_edit = widget(prefix, "NetBag")
+            if net_edit is not None:
+                net_edit.blockSignals(True)
+                net_edit.setText(fmt(net_spec["total_weight_kg"], 2))
+                net_edit.blockSignals(False)
+            accessories, ropes, pull_count = mass_budget(prefix)
+            payload_total = customer + other + accessories + ropes
 
         sail_mass = sail_lift_area = sail_drag_area = 0.0
         if sail_type in (1, 2):
@@ -1269,18 +1545,32 @@ def SphereCalculate():
                     "budget": [("球体膜材", film_mass), ("帆", sail_mass), ("附件设备", accessories), ("绳组/拉点", ropes),
                                ("其他重量", other), ("客户负载", customer)],
                     "shape": {"kind": "sphere", "a": sphere.a, "b": sphere.b,
-                              "divide": int(float(widget(prefix, "DivideNumber").currentText()))}}
+                              "divide": int(float(widget(prefix, "DivideNumber").currentText())),
+                              "divide_n": int(float(widget(prefix, "DivideNumber").currentText())),
+                              "sew_width_mm": sew_width,
+                              "warp_strain": (number(prefix, "WarpStrain", 0.0) or 0.0) / 100.0,
+                              "weft_strain": (number(prefix, "WeftStrain", 0.0) or 0.0) / 100.0}}
         fixed_mass = film_mass + payload_total + sail_mass
         drag_area = resolve_drag(prefix, "sphere", diameter, volume=volume, frontal=windward) * windward + sail_drag_area
         inp = common_inputs(prefix, geometry, "sphere", fixed_mass, drag_area, sail_lift_area, film_unit, diameter / 2)
         inp.membrane_shapes = [(diameter / 2, diameter / 2 * ratio)]
-        update_auto_aux_ratio(prefix, inp.altitude, inp.target_height, inp.field_temp_c, inp.temp_diff_c, inp.superheat_k,
-                              inp.fill_temp_c, leak_ratio_of(inp), explicit_fill(inp), aux_margin)
+        th_preview = resolve_thermal_state(inp)
+        sh_eff = th_preview["day_superheat_k"] if th_preview is not None else inp.superheat_k
+        nsc_eff = th_preview["night_supercool_k"] if th_preview is not None else inp.night_supercool_k
+        update_auto_aux_ratio(prefix, inp.altitude, inp.target_height, inp.field_temp_c, inp.temp_diff_c, sh_eff,
+                              inp.fill_temp_c, leak_ratio_of(inp), explicit_fill(inp), aux_margin,
+                              night_supercool_k=nsc_eff)
         inp.aux_ratio = number(prefix, "AuxiliaryAirbagRatio", 0.2)
         inp.pull_points = pull_count
+        bspec = sphere.diaphragm_ballonet_spec(inp.aux_ratio, steps=120)
+        geometry["shape"]["aux_seam_h"] = bspec["seam_height_m"]
+        geometry["shape"]["aux_crown_h"] = bspec["crown_height_m"]
 
         put(prefix, "Height", fmt(diameter * ratio))
         res = analyze(inp)
+        put(prefix, "BallonetSpec",
+            f"共壳拱形隔膜 · 接缝高 {bspec['seam_height_m']:.2f} m / 顶高 {bspec['crown_height_m']:.2f} m / 净膜 {bspec['diaphragm_area_m2']:.1f} m²"
+            if bspec["volume_m3"] > 0 else "无副气囊")
         work = show_results(prefix, inp, res, geometry)
         if sail_type == 1:
             put("", "PocketSailLift", fmt(kgf(work["aero_lift"]), 1))
@@ -1307,16 +1597,39 @@ def AirShipCalculate():
         sew_width = float(widget(prefix, "SewWidth").currentText())
         film_unit = number(prefix, "FilmUnitWeight")
         accessories, ropes, pull_count = mass_budget(prefix)
+        nose_mass = equipment_mass(prefix, "NoseCone")
         other = number(prefix, "OtherWeight", 0.0) or 0.0
         customer = number(prefix, "CustomerLoad", 0.0) or 0.0
+        movable_payload = max(customer + accessories - nose_mass, 0.0)
         payload_total = customer + other + accessories + ropes
-        tail_area_ratio = number(prefix, "TailSurfaceAreaRatio", 0.31) if widget(prefix, "TailSurfaceAreaRatio") else 0.31
-        aoa = number(prefix, "AoA", 5.0)
+        fin_area_v23 = number(prefix, "FinAreaRatioInput", None)
+        hull_prof_w = widget(prefix, "HullProfile")
+        hull_profile = hull_prof_w.currentText() if hull_prof_w is not None else "两段半椭球（通用·系留/飞行）"
+        tether_pos = number(prefix, "TetherPointPos", 0.40)
+        aoa_typed = number(prefix, "AoA", None)
+        aoa = 5.0 if aoa_typed is None else aoa_typed
         manual_tail_cd = number(prefix, "TailDragCoeff", None)
         manual_cl, manual_k = number(prefix, "CLAlpha", None), number(prefix, "InducedK", None)
-        fin_count = number(prefix, "FinCount", 4.0)
-        fin_aspect = number(prefix, "FinAspect", 1.0)
+        fin_aspect = number(prefix, "FinAspect", 0.75)
         fin_thickness = number(prefix, "FinThickness", 0.15)
+        fin_taper = number(prefix, "FinTaperRatio", 0.55)
+        fin_sweep = number(prefix, "FinSweepAngle", 42.0)
+        fin_airfoil_w = widget(prefix, "FinAirfoil")
+        fin_airfoil = fin_airfoil_w.currentText() if fin_airfoil_w is not None else "NACA 0015"
+        fin_layout_w = widget(prefix, "FinLayout")
+        fin_layout = fin_layout_w.currentText() if fin_layout_w is not None else "十字型 (+)"
+        fin_count = 3.0 if ("倒 Y" in fin_layout or "120" in fin_layout) else 4.0
+        put(prefix, "FinCount", str(int(fin_count)))
+        fin_struct_w = widget(prefix, "FinStructure")
+        fin_structure = fin_struct_w.currentText() if fin_struct_w is not None else "气囊式（充氦气）"
+        fin_tube_w = widget(prefix, "FinTube")
+        tube_map = {t["label"]: t["unit_weight"] for t in aerostat_tail.load_tail_tubes()}
+        fin_tube_wt = tube_map.get(fin_tube_w.currentText() if fin_tube_w is not None else "", 0.073)
+        fin_trim_w = widget(prefix, "FinTrimMode")
+        fin_trim_mode = fin_trim_w.currentText() if fin_trim_w is not None else "设备前移配平（不加死重）"
+        fin_ballast_pos = number(prefix, "FinBallastPos", 0.10)
+        fin_skin_wt = number(prefix, "FinSkinUnitWeight", 0.05)
+        fin_pos_ratio = number(prefix, "FinPos", None)
         aux_margin = number(prefix, "AuxMargin", 0.05)
 
         if prefix not in _sweeping:
@@ -1329,25 +1642,40 @@ def AirShipCalculate():
 
             def _trial_airship(L):
                 d = L * dl_ratio
-                sh = Airship(L, dl_ratio, center_ratio, recommend_divide_number(d), sew_width)
+                sh = Airship(L, dl_ratio, center_ratio, recommend_divide_number(d), sew_width, profile=hull_profile)
                 vol, surf, sew_a = sh.calculate_volume(), sh.calculate_surface_area(), sh.calculate_sewArea()
                 windw = (d / 2) ** 2 * math.pi
                 f_mass = film_unit * (surf + sew_a)
                 cd = manual_cd if manual_cd is not None else aerostat_drag.airship_design(
                     L, d, surf, vol, speed_h, density_h, temp_h, ks, fitting, over_p, q_h).cd
-                t_res = aerostat_tail.design_tail(vol, L, d, surf, surf * tail_area_ratio, fin_count, fin_aspect,
-                                                  fin_thickness, speed_h, density_h, temp_h, cd * windw, aoa,
-                                                  manual_tail_cd)
+                t_res = aerostat_tail.design_tail_v23(vol, L, d, surf, fin_area_v23, fin_count, fin_aspect,
+                                                      fin_thickness, speed_h, density_h, temp_h, cd * windw, aoa,
+                                                      manual_tail_cd, fin_taper, fin_sweep, fin_airfoil, fin_layout)
+                tm = aerostat_tail.tail_mass_and_trim(
+                    t_res, sh.a1, sh.a2, film_unit, fin_structure, fin_tube_wt, fin_trim_mode, fin_ballast_pos,
+                    x_cb_override=sh.buoyancy_center(), nose_cone_mass=nose_mass, movable_payload_mass=movable_payload,
+                    skin_unit_weight=fin_skin_wt,
+                )
                 if manual_cl is not None or manual_k is not None:
                     l_area, d_extra = hull_aero_areas(vol, aoa, 1.2 if manual_cl is None else manual_cl,
                                                       0.4 if manual_k is None else manual_k)
                 else:
                     l_area, d_extra = t_res["lift_area"], t_res["drag_extra_area"]
                 d_area = cd * windw + t_res["profile_area"] + d_extra
+                fixed_m = f_mass + payload_total + tm["total_added_mass"]
+                aero_cb = aerostat_tail.make_airship_aero_callback(
+                    vol, L, d, sh.buoyancy_center(), tether_pos * L, cd * windw, t_res,
+                    total_weight_kn=kg_to_kn(fixed_m), manual_aoa_deg=aoa_typed,
+                    manual_cl=manual_cl, manual_k=manual_k,
+                )
+                mem_prof = None if "两段半椭球" in sh.profile else (sh.radius_at, -sh.a1, sh.a2)
                 t_inp = dataclasses.replace(
                     base_inp, volume=vol, surface_area=surf, max_radius=sh.b,
+                    membrane_profile=mem_prof, aero_at_q=aero_cb,
                     aux_geometry=lambda r, s=sh: s.auxiliary_geometry(r, 80),
-                    fixed_mass=f_mass + payload_total, drag_area=d_area, lift_area=l_area)
+                    fixed_mass=fixed_m,
+                    extra_gas_volume_m3=tm["helium_vol"],
+                    drag_area=d_area, lift_area=l_area)
                 t_inp.aux_ratio = _trial_aux_ratio(prefix, t_inp, aux_margin)
                 return t_inp, payload_total
 
@@ -1366,50 +1694,154 @@ def AirShipCalculate():
         else:
             length = number(prefix, "Length")
 
-        ship = Airship(length, dl_ratio, center_ratio, float(widget(prefix, "DivideNumber").currentText()), sew_width)
+        ship = Airship(length, dl_ratio, center_ratio, float(widget(prefix, "DivideNumber").currentText()), sew_width,
+                       profile=hull_profile)
         diameter = length * dl_ratio
         volume = ship.calculate_volume()
         surface = ship.calculate_surface_area()
         windward = (diameter / 2) ** 2 * 3.141592653589793
         sew = ship.calculate_sewArea()
+        _update_cutting_outputs(prefix, diameter, ship.meridian_length(), surface, sew,
+                                float(widget(prefix, "DivideNumber").currentText()), sew_width)
         film_mass = film_unit * (surface + sew)
-
-        # 尾翼自重与尾翼浮力按相互抵消处理，不计入浮力系统和重量清单；尾翼面积只用于气动计算
-        tail_area = surface * tail_area_ratio
-        put(prefix, "TailSurfaceArea", fmt(tail_area))
-        put(prefix, "TailWeight", fmt(tail_area * film_unit))
+        x_cb_hull = ship.buoyancy_center()
+        cp = ship.prismatic_coeff()
 
         hull_cd = resolve_drag(prefix, "airship", diameter, length, surface, volume, windward)
         env = drag_report(prefix)
-        tail = aerostat_tail.design_tail(
-            volume, length, diameter, surface, tail_area, fin_count, fin_aspect,
+        unit_lift_est = calculate_buoyant_lift(
+            1.0, number(prefix, "Altitude", 100.0), widget(prefix, "GasType").currentText(),
+            number(prefix, "GroundTemperature", 20.0), 0.0, number(prefix, "GasPurity", 99.0),
+        )
+        # 若配平攻角留空，则结合系留拉点位置与含充氦尾翼合成浮心偏移自动反算平衡攻角
+        tail_pre = aerostat_tail.design_tail_v23(
+            volume, length, diameter, surface, fin_area_v23, fin_count, fin_aspect,
             fin_thickness, env["speed"], env["density"], env["temp"], hull_cd * windward, aoa,
-            manual_tail_cd)
+            manual_tail_cd, fin_taper, fin_sweep, fin_airfoil, fin_layout,
+            fin_pos_ratio=fin_pos_ratio, tether_pos_ratio=tether_pos)
+        tm = aerostat_tail.tail_mass_and_trim(
+            tail_pre, ship.a1, ship.a2, film_unit, fin_structure, fin_tube_wt, fin_trim_mode, fin_ballast_pos,
+            unit_lift_est, x_cb_override=x_cb_hull, nose_cone_mass=nose_mass, movable_payload_mass=movable_payload,
+            skin_unit_weight=fin_skin_wt,
+        )
+        # 充氦尾翼产生的尾部浮力使全艇合成浮心后移，同步进入配平攻角与拉点偏移平衡计算
+        x_cb = aerostat_tail.combined_buoyancy_center(volume, x_cb_hull, tm["helium_vol"], tm["x_tail"])
+        put(prefix, "HullCpCb", f"{cp:.3f} / {x_cb / max(length, 1e-9):.2f}L")
+        if widget(prefix, "HullCpCb") is not None:
+            cb_tip = f"艇身棱柱系数 Cp = {cp:.3f}，主艇身浮心 = {x_cb_hull / max(length, 1e-9):.3f}L"
+            if tm["helium_vol"] > 1e-6:
+                cb_tip += f"\n计入充氦尾翼（{tm['helium_vol']:.2f} m³，位于 {tm['x_tail'] / max(length, 1e-9):.2f}L）后，全艇合成浮心 = {x_cb / max(length, 1e-9):.3f}L"
+            widget(prefix, "HullCpCb").setToolTip(cb_tip)
+        if aoa_typed is None:
+            q_kpa = 0.5 * env["density"] * (env["speed"] ** 2) / 1000.0
+            est_mass = film_mass + payload_total + tm["total_added_mass"]
+            est_lift_kn = kg_to_kn(max((volume + tm["helium_vol"]) * unit_lift_est - est_mass, 10.0))
+            aoa = aerostat_tail.solve_trim_aoa(
+                volume, length, diameter, x_cb, tether_pos * length, est_lift_kn, q_kpa,
+                (hull_cd * windward + tail_pre["profile_area"]) * q_kpa,
+                tail_pre["cl_fin"] * tail_pre["effective_area"],
+                tail_pre["lever"], 2.0 * (tail_pre["k2"] - tail_pre["k1"]) * volume,
+                viscous_factor=aerostat_tail.MUNK_VISCOUS_FACTOR,
+                total_weight_kn=kg_to_kn(est_mass), stall_deg=tail_pre.get("stall_deg", 15.0),
+            )
+            widget(prefix, "AoA").setPlaceholderText(f"自动 ({aoa:.1f}°)")
+        tail = aerostat_tail.design_tail_v23(
+            volume, length, diameter, surface, fin_area_v23, fin_count, fin_aspect,
+            fin_thickness, env["speed"], env["density"], env["temp"], hull_cd * windward, aoa,
+            manual_tail_cd, fin_taper, fin_sweep, fin_airfoil, fin_layout,
+            fin_pos_ratio=fin_pos_ratio, tether_pos_ratio=tether_pos)
+        tm = aerostat_tail.tail_mass_and_trim(
+            tail, ship.a1, ship.a2, film_unit, fin_structure, fin_tube_wt, fin_trim_mode, fin_ballast_pos,
+            unit_lift_est, x_cb_override=x_cb_hull, nose_cone_mass=nose_mass, movable_payload_mass=movable_payload,
+            skin_unit_weight=fin_skin_wt,
+        )
+        x_cb = aerostat_tail.combined_buoyancy_center(volume, x_cb_hull, tm["helium_vol"], tm["x_tail"])
+        put(prefix, "TailSurfaceArea", fmt(tail["wetted_area"]))
+        put(prefix, "TailWeight", fmt(tm["struct_mass"]))
+        polar = aerostat_tail.tail_polar(
+            volume, length, diameter, surface, 2.0 * tail["planform"], fin_count, fin_aspect,
+            fin_thickness, env["speed"], env["density"], env["temp"], hull_cd * windward,
+            manual_tail_cd, fin_taper, fin_sweep, fin_airfoil, layout=fin_layout)
         if manual_cl is not None or manual_k is not None:
             lift_area, drag_extra = hull_aero_areas(volume, aoa, 1.2 if manual_cl is None else manual_cl,
                                                     0.4 if manual_k is None else manual_k)
         else:
             lift_area, drag_extra = tail["lift_area"], tail["drag_extra_area"]
         drag_area = hull_cd * windward + tail["profile_area"] + drag_extra
-        show_tail(prefix, tail, manual_tail_cd, manual_cl is not None or manual_k is not None, lift_area, volume, aoa)
+        show_tail(prefix, tail, manual_tail_cd, manual_cl is not None or manual_k is not None, lift_area, volume, aoa, tm)
+
+        budget_items = [("艇体膜材", film_mass)]
+        if tm["included_mass"] > 1e-9:
+            budget_items.append((f"尾翼({fin_structure[:3]})", tm["included_mass"]))
+        if tm["ballast_mass"] > 1e-9:
+            budget_items.append(("纵向配平配重", tm["ballast_mass"]))
+        budget_items += [("附件设备", accessories), ("绳组/拉点", ropes), ("其他重量", other), ("客户负载", customer)]
+
+        ballonet_w = widget(prefix, "BallonetLayout")
+        ballonet_text = ballonet_w.currentText() if ballonet_w is not None else "单副气囊（底部共壳隔膜）"
+        ballonet_layout = "dual" if "双" in ballonet_text else "single"
+        is_dual_ballonet = (ballonet_layout == "dual")
+        dual_area_factor = 1.15 if is_dual_ballonet else 1.0
 
         geometry = {"volume": volume, "surface": surface, "windward": windward, "sew": sew, "film_mass": film_mass,
-                    "aux_geometry": ship.auxiliary_geometry,
-                    "budget": [("艇体膜材", film_mass), ("附件设备", accessories),
-                               ("绳组/拉点", ropes), ("其他重量", other), ("客户负载", customer)],
+                    "aux_geometry": (lambda r, s=ship, f=dual_area_factor: (s.auxiliary_geometry(r)[0] * f, s.auxiliary_geometry(r)[1])),
+                    "budget": budget_items,
                     "shape": {"kind": "airship", "a1": ship.a1, "a2": ship.a2, "b": ship.b, "fin_count": tail["fin_count"],
                               "span": tail["span"], "chord": tail["chord"], "planform": tail["planform"],
-                              "thickness": fin_thickness}}
-        fixed_mass = film_mass + payload_total
+                              "root_chord": tail["root_chord"], "tip_chord": tail["tip_chord"], "mac": tail["mac"],
+                              "taper_ratio": tail["taper_ratio"], "sweep_deg": tail["sweep_deg"], "airfoil": tail["airfoil"],
+                              "layout": tail["layout"], "thickness": fin_thickness, "fin_pos_ratio": tail["fin_pos_ratio"],
+                              "hull_profile": hull_profile, "hull_pts": ship.profile_points(161),
+                              "cp": cp, "x_cb": x_cb, "x_tether": tether_pos * length,
+                              "ballonet_layout": ballonet_layout,
+                              "divide_n": int(float(widget(prefix, "DivideNumber").currentText())),
+                              "sew_width_mm": sew_width,
+                              "warp_strain": (number(prefix, "WarpStrain", 0.0) or 0.0) / 100.0,
+                              "weft_strain": (number(prefix, "WeftStrain", 0.0) or 0.0) / 100.0},
+                    "tail_panel": {"tail": tail, "polar": polar, "aspect": fin_aspect, "aoa": aoa, "trim": tm}}
+        fixed_mass = film_mass + payload_total + tm["total_added_mass"]
         inp = common_inputs(prefix, geometry, "airship", fixed_mass, drag_area, lift_area, film_unit, ship.b)
+        inp.extra_gas_volume_m3 = tm["helium_vol"]
         inp.membrane_shapes = [(ship.b, ship.a1), (ship.b, ship.a2)]
-        update_auto_aux_ratio(prefix, inp.altitude, inp.target_height, inp.field_temp_c, inp.temp_diff_c, inp.superheat_k,
-                              inp.fill_temp_c, leak_ratio_of(inp), explicit_fill(inp), aux_margin)
+        inp.membrane_profile = None if "两段半椭球" in ship.profile else (ship.radius_at, -ship.a1, ship.a2)
+        inp.hull_length = length
+        inp.x_tether_ratio = tether_pos
+        inp.tail_weight_kn = kg_to_kn(tm["included_mass"])
+        inp.nose_weight_kn = kg_to_kn(nose_mass)
+        inp.payload_weight_kn = kg_to_kn(payload_total)
+        inp.aero_at_q = aerostat_tail.make_airship_aero_callback(
+            volume, length, diameter, x_cb, tether_pos * length, hull_cd * windward, tail,
+            total_weight_kn=kg_to_kn(fixed_mass), manual_aoa_deg=aoa_typed,
+            manual_cl=manual_cl, manual_k=manual_k,
+        )
+        th_preview = resolve_thermal_state(inp)
+        sh_eff = th_preview["day_superheat_k"] if th_preview is not None else inp.superheat_k
+        nsc_eff = th_preview["night_supercool_k"] if th_preview is not None else inp.night_supercool_k
+        extra_r = (inp.extra_gas_volume_m3 / inp.volume) if (inp.volume > 0 and inp.extra_gas_volume_m3 > 0) else 0.0
+        update_auto_aux_ratio(prefix, inp.altitude, inp.target_height, inp.field_temp_c, inp.temp_diff_c, sh_eff,
+                              inp.fill_temp_c, leak_ratio_of(inp), explicit_fill(inp), aux_margin,
+                              night_supercool_k=nsc_eff, extra_ratio=extra_r)
         inp.aux_ratio = number(prefix, "AuxiliaryAirbagRatio", 0.2)
         inp.pull_points = pull_count
 
         put(prefix, "Diameter", fmt(diameter))
         res = analyze(inp)
+        bspec = ship.ballonet_layout_spec(
+            inp.aux_ratio, layout=ballonet_layout,
+            unit_lift_kg_m3=res["gas"].get("unit_lift_kg_m3", 1.02), steps=120,
+        )
+        geometry["shape"]["aux_seam_h"] = bspec["seam_height_m"]
+        geometry["shape"]["aux_crown_h"] = bspec["crown_height_m"]
+        if bspec["volume_m3"] <= 0:
+            put(prefix, "BallonetSpec", "无副气囊")
+        elif is_dual_ballonet:
+            put(prefix, "BallonetSpec",
+                f"前后双囊（前 {bspec['fore_vol_m3']:.1f} / 后 {bspec['aft_vol_m3']:.1f} m³ · 配平 ±{bspec['trim_moment_knm']:.1f} kN·m）")
+        else:
+            put(prefix, "BallonetSpec",
+                f"底部共壳单囊（接缝高 {bspec['seam_height_m']:.2f} m / 顶高 {bspec['crown_height_m']:.2f} m / 净膜 {bspec['diaphragm_area_m2']:.1f} m²）")
+        op_kpa = res["work"]["film"].get("operating_kpa") or 0.0
+        put(prefix, "HullBendingCap", fmt(aerostat_tail.hull_bending_capacity(op_kpa, ship.b), 1))
         work = show_results(prefix, inp, res, geometry)
         put(prefix, "AeroLift", fmt(kgf(work["aero_lift"]), 1))
     except ValueError as error:
@@ -1418,17 +1850,56 @@ def AirShipCalculate():
         logging.exception(error)
 
 
-def show_tail(prefix, tail, manual_tail_cd, manual_aero, lift_area, volume, aoa):
+def show_tail(prefix, tail, manual_tail_cd, manual_aero, lift_area, volume, aoa, tm=None):
     put(prefix, "FinPlanform", fmt(tail["planform"]))
     put(prefix, "FinSpan", fmt(tail["span"]))
     put(prefix, "FinChord", fmt(tail["chord"]))
-    put(prefix, "FinAreaRatio", fmt(tail["area_ratio"], 3))
+    put(prefix, "FinRootTipChord", f"{tail['root_chord']:.2f} / {tail['tip_chord']:.2f} / {tail['mac']:.2f}")
+    span_style = STYLE_OK if 0.28 <= tail["span_to_diameter"] <= 0.55 else STYLE_WARN
+    put(prefix, "FinSpanRatio", f"{tail['span_to_diameter']:.2f}", span_style)
+    put(prefix, "FinAreaRatio", fmt(tail["area_ratio"], 3) + ("（自动）" if tail.get("auto_sized") else ""))
     put(prefix, "FinVolumeGeo", fmt(tail["volume_geo"], 1))
+    if tm is not None:
+        if tm["ideal_offset"]:
+            put(prefix, "FinTrimSummary", "理想抵消（不计入总重与浮力）")
+        else:
+            net_sign = f"{tm['net_impact_kg']:+.1f} kgf"
+            if tm["trim_mode"] == "设备前移配平（不加死重）":
+                if tm["payload_shift_m"] > 0.05:
+                    shift_txt = f"前移{tm['payload_shift_m']:.2f}m"
+                elif tm["payload_shift_m"] < -0.05:
+                    shift_txt = f"后移{abs(tm['payload_shift_m']):.2f}m"
+                else:
+                    shift_txt = "头锥/氦尾已平衡" if (tm["nose_mass"] > 0 or tm["helium_lift_kg"] > 0) else "无需前移"
+                put(prefix, "FinTrimSummary",
+                    f"浮+{tm['helium_lift_kg']:.1f} / {shift_txt} / 净{net_sign}",
+                    STYLE_OK if tm["net_impact_kg"] >= -2.0 else STYLE_WARN)
+            else:
+                put(prefix, "FinTrimSummary",
+                    f"浮+{tm['helium_lift_kg']:.1f} / 配重{tm['ballast_mass']:.1f} / 净{net_sign}",
+                    STYLE_OK if tm["net_impact_kg"] >= -2.0 else STYLE_WARN)
+            widget(prefix, "FinTrimSummary").setToolTip(
+                f"{tm['structure_mode']}：结构重 {tm['included_mass']:.2f} kg（蒙皮 {tm['skin_mass']:.2f} + 骨架 {tm['frame_mass']:.2f}）\n"
+                f"主艇身浮心 x_CB={tm['x_cb']:.2f}m，尾翼重心 x_tail={tm['x_tail']:.2f}m（尾翼净力矩 {tm['tail_moment_kgm']:+.1f} kg·m，正=抬头/负=低头）\n"
+                f"头锥 {tm['nose_mass']:.1f} kg（力臂 {tm['d_nose']:.2f}m）天然抵消低头力矩 {tm['nose_moment_kgm']:.1f} kg·m\n"
+                f"合成净力矩 {tm.get('signed_moment_kgm', tm['trim_moment_kgm']):+.1f} kg·m｜配平：{tm['trim_mode']}（参考前配重 {tm['ref_ballast_mass']:.2f} kg，"
+                f"建议载荷 {tm['movable_payload_mass']:.0f} kg 置于 {tm['payload_pos_ratio']:.2f}L 处）\n"
+                f"计入总重增量 {tm['total_added_mass']:.2f} kg，尾翼氦浮力 {tm['helium_lift_kg']:.2f} kgf"
+            )
     put(prefix, "TailDragUsed", fmt(tail["cd_tail"], 4) + ("*" if manual_tail_cd is not None else ""))
+    put(prefix, "FinRe", f"{tail['re_chord']:.2e} / {tail['cl_fin']:.2f}")
     ref = volume ** (2.0 / 3.0)
     equivalent = lift_area / (math.radians(aoa) * ref) if aoa > 1e-6 and ref > 0 else tail["cl_alpha_eq"]
     put(prefix, "CLAlphaUsed", fmt(equivalent, 3) + ("*" if manual_aero else ""))
     put(prefix, "StabilityMargin", fmt(tail["moment_ratio"], 2))
+    st_style = {"ok": STYLE_OK, "warn": STYLE_WARN, "bad": STYLE_BAD}.get(tail["level"], "")
+    sm_val = tail.get("sm_ratio")
+    sm_txt = f"，SM={sm_val:+.2f}L" if sm_val is not None else ""
+    put(prefix, "StabilityStatus", f"{tail['grade']}（X_np={tail['x_np_ratio']:.2f}L{sm_txt}）", st_style)
+    widget(prefix, "StabilityStatus").setToolTip(
+        f"{tail['advice']}\n{tail['span_note']}；{tail.get('te_note', '')}；失速裕度 {tail['stall_margin_deg']:.1f}°\n"
+        f"{tail.get('layout_note', '')}"
+    )
 
 
 def _report_input_error(prefix, error):

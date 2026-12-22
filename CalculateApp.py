@@ -206,6 +206,7 @@ QComboBox QAbstractItemView {
 }
 /* 斑马纹效果 - 偶数行 */
 QLabel[row="even"],
+QCheckBox[row="even"],
 QLineEdit[row="even"],
 QComboBox[row="even"],
 QPushButton[row="even"] {
@@ -216,6 +217,7 @@ QPushButton[row="even"] {
 }
 /* 斑马纹效果 - 奇数行 */
 QLabel[row="odd"],
+QCheckBox[row="odd"],
 QLineEdit[row="odd"],
 QComboBox[row="odd"],
 QPushButton[row="odd"] {
@@ -223,6 +225,10 @@ QPushButton[row="odd"] {
     margin: 0px;
     padding-top: 2px;
     padding-bottom: 2px;
+}
+QLabel[subSpec="true"] {
+    color: #475569;
+    font-size: 9pt;
 }
 /* 强制覆盖斑马纹样式的按钮 */
 QPushButton[objectName*="Query"],
@@ -323,6 +329,43 @@ QTabBar::tab:selected {
     color: #1976d2;
     font-weight: bold;
     border-bottom: 3px solid #1976d2;
+}
+/* 校核明细二级工况分项：独立胶囊分段导航，与上方主步骤页签形成明显层级区分 */
+QTabWidget[subTabs="true"]::pane {
+    border: 1px solid #d5e1ee;
+    border-top: 2px solid #1976d2;
+    background-color: #ffffff;
+    border-radius: 6px;
+    margin-top: 4px;
+}
+QTabWidget[subTabs="true"]::tab-bar {
+    left: 2px;
+}
+QTabBar[subTabs="true"] {
+    background-color: #eef4fb;
+    border: 1px solid #cfddec;
+    border-radius: 8px;
+    padding: 3px;
+}
+QTabBar[subTabs="true"]::tab {
+    background-color: transparent;
+    color: #475569;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 14px;
+    margin: 1px 2px;
+    font-weight: 500;
+}
+QTabBar[subTabs="true"]::tab:hover {
+    background-color: #dce9f8;
+    color: #1e3a8a;
+}
+QTabBar[subTabs="true"]::tab:selected {
+    background-color: #1976d2;
+    color: #ffffff;
+    font-weight: bold;
+    border: none;
+    border-bottom: none;
 }
 QToolTip {
     background-color: #fffbe6;
@@ -540,6 +583,7 @@ QComboBox QAbstractItemView {
 }
 /* 斑马纹效果 - 偶数行 */
 QLabel[row="even"],
+QCheckBox[row="even"],
 QLineEdit[row="even"],
 QComboBox[row="even"],
 QPushButton[row="even"] {
@@ -550,6 +594,7 @@ QPushButton[row="even"] {
 }
 /* 斑马纹效果 - 奇数行 */
 QLabel[row="odd"],
+QCheckBox[row="odd"],
 QLineEdit[row="odd"],
 QComboBox[row="odd"],
 QPushButton[row="odd"] {
@@ -557,6 +602,10 @@ QPushButton[row="odd"] {
     margin: 0px;
     padding-top: 2px;
     padding-bottom: 2px;
+}
+QLabel[subSpec="true"] {
+    color: #94a3b8;
+    font-size: 9pt;
 }
 /* 强制覆盖斑马纹样式的按钮 */
 QPushButton[objectName*="Query"],
@@ -665,6 +714,43 @@ QTabBar::tab:selected {
     font-weight: bold;
     border-bottom: 3px solid #64b5f6;
 }
+/* 校核明细二级工况分项：深色主题独立胶囊分段导航 */
+QTabWidget[subTabs="true"]::pane {
+    border: 1px solid #334155;
+    border-top: 2px solid #3b82f6;
+    background-color: #252525;
+    border-radius: 6px;
+    margin-top: 4px;
+}
+QTabWidget[subTabs="true"]::tab-bar {
+    left: 2px;
+}
+QTabBar[subTabs="true"] {
+    background-color: #1a2230;
+    border: 1px solid #2e3d54;
+    border-radius: 8px;
+    padding: 3px;
+}
+QTabBar[subTabs="true"]::tab {
+    background-color: transparent;
+    color: #94a3b8;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 14px;
+    margin: 1px 2px;
+    font-weight: 500;
+}
+QTabBar[subTabs="true"]::tab:hover {
+    background-color: #263348;
+    color: #e2e8f0;
+}
+QTabBar[subTabs="true"]::tab:selected {
+    background-color: #2563eb;
+    color: #ffffff;
+    font-weight: bold;
+    border: none;
+    border-bottom: none;
+}
 /* 修复表格左上角按钮 */
 QTableCornerButton::section {
     background-color: #1e1e1e;
@@ -727,6 +813,8 @@ def apply_theme():
         # 设置Windows标题栏颜色
         is_dark = (style == DARK_THEME)
         diagrams.set_dark(is_dark)
+        if 'ui' in globals() and hasattr(ui, 'DesignStudioPage'):
+            ui.DesignStudioPage.set_dark(is_dark)
         for canvas in MainWindow.findChildren(diagrams.Canvas):
             canvas.update()
         try:
@@ -763,7 +851,9 @@ def apply_theme():
                 else:
                     main_color = "#000000"
                     footer_color = "#666666"
-                ui.textBrowser_About.setHtml(ABOUT_HTML_TEMPLATE.format(main_color=main_color, footer_color=footer_color))
+                import i18n
+                tpl = i18n.ABOUT_HTML_EN if i18n.get_lang() == "en" else ABOUT_HTML_TEMPLATE
+                ui.textBrowser_About.setHtml(tpl.format(main_color=main_color, footer_color=footer_color))
 
         # 重新应用斑马纹效果
         if 'ui' in globals():
@@ -828,140 +918,26 @@ manageTube.createTubeTable("TubeTable")
 #region 球体计算
 def SphereDivideNumberCalculate():#球体开片评估
     try: 
-        if  ui.SphereDiameterLineEdit.text()=="" or ui.SphereDiameterLineEdit.text().strip()=="":
-            return  # 如果输入框为空，直接返回，不进行评估
-        else: 
-            pass             
-        if  ui.SphereRatioLineEdit.text()=="": 
+        if ui.SphereDiameterLineEdit.text()=="" or ui.SphereDiameterLineEdit.text().strip()=="":
+            return
+        if ui.SphereRatioLineEdit.text()=="": 
             ui.SphereRatioLineEdit.setText("1")
-        else:   
-           pass
-        diameter=float(ui.SphereDiameterLineEdit.text())#球体直径
-        if diameter<1:
-            ui.SphereDivideNumberComboBox.setCurrentText('6')
-        elif diameter<2 and diameter>=1:
-            ui.SphereDivideNumberComboBox.setCurrentText('6')
-        elif diameter<3 and diameter>=2:
-            ui.SphereDivideNumberComboBox.setCurrentText('8')
-        elif diameter<4 and diameter>=3:
-            ui.SphereDivideNumberComboBox.setCurrentText('10')
-        elif diameter<5 and diameter>=4:
-            ui.SphereDivideNumberComboBox.setCurrentText('12')
-        elif diameter<6 and diameter>=5:
-            ui.SphereDivideNumberComboBox.setCurrentText('16')
-        elif diameter<7 and diameter>=6:
-            ui.SphereDivideNumberComboBox.setCurrentText('18')
-        elif diameter<8 and diameter>=7:
-            ui.SphereDivideNumberComboBox.setCurrentText('24')
-        elif diameter<9 and diameter>=8:
-            ui.SphereDivideNumberComboBox.setCurrentText('24')
-        elif diameter<10 and diameter>=9:
-            ui.SphereDivideNumberComboBox.setCurrentText('32')
-        elif diameter<11 and diameter>=10:
-            ui.SphereDivideNumberComboBox.setCurrentText('32')
-        elif diameter<12 and diameter>=11:
-            ui.SphereDivideNumberComboBox.setCurrentText('32')
-        elif diameter<13 and diameter>=12:
-            ui.SphereDivideNumberComboBox.setCurrentText('40')
-        elif diameter<14 and diameter>=13:
-            ui.SphereDivideNumberComboBox.setCurrentText('40')
-        elif diameter<15 and diameter>=14:
-            ui.SphereDivideNumberComboBox.setCurrentText('48')
-        elif diameter<16 and diameter>=15:
-            ui.SphereDivideNumberComboBox.setCurrentText('48')
-        elif diameter<17 and diameter>=16:
-            ui.SphereDivideNumberComboBox.setCurrentText('48')
-        elif diameter<18 and diameter>=17:
-            ui.SphereDivideNumberComboBox.setCurrentText('56')
-        elif diameter<19 and diameter>=18:
-            ui.SphereDivideNumberComboBox.setCurrentText('56')
-        elif diameter<20 and diameter>=19:
-            ui.SphereDivideNumberComboBox.setCurrentText('56')
-        elif diameter<21 and diameter>=20:
-            ui.SphereDivideNumberComboBox.setCurrentText('64')
-        elif diameter<22 and diameter>=21:
-            ui.SphereDivideNumberComboBox.setCurrentText('64')
-        elif diameter<23 and diameter>=22:
-            ui.SphereDivideNumberComboBox.setCurrentText('72')
-        elif diameter<24 and diameter>=23:
-            ui.SphereDivideNumberComboBox.setCurrentText('72')
-        elif diameter<25 and diameter>=24:
-             ui.SphereDivideNumberComboBox.setCurrentText('72')
-        else:
-            if ui.SphereDivideNumberComboBox.findText('80') < 0:
-                ui.SphereDivideNumberComboBox.addItem('80')
-            ui.SphereDivideNumberComboBox.setCurrentText('80')
-    except   ValueError:
-       logging.error("请输入正确的数值") 
+        diameter = float(ui.SphereDiameterLineEdit.text())
+        calc_controller.sync_divide_number("Sphere", diameter)
+    except ValueError:
+        logging.error("请输入正确的数值") 
 #endregion
 #region 飞艇计算
 def AirShipDivideNumberCalculate():#飞艇开片评估
     try:
-        if  ui.AirShipLengthLineEdit.text()=="" or ui.AirShipLengthLineEdit.text().strip()=="":
-            return  # 如果输入框为空，直接返回，不进行评估
-        else:  
-            pass
-        if  ui.AirShipDLRatioLineEdit.text()=="": 
+        if ui.AirShipLengthLineEdit.text()=="" or ui.AirShipLengthLineEdit.text().strip()=="":
+            return
+        if ui.AirShipDLRatioLineEdit.text()=="": 
             ui.AirShipDLRatioLineEdit.setText("0.25")
-        else:
-            pass
-        airShipDiameter=float(ui.AirShipLengthLineEdit.text())*float(ui.AirShipDLRatioLineEdit.text())
-        if airShipDiameter<1:
-            ui.AirShipDivideNumberComboBox.setCurrentText('6')
-        elif airShipDiameter<2 and airShipDiameter>=1:
-            ui.AirShipDivideNumberComboBox.setCurrentText('6')
-        elif airShipDiameter<3 and airShipDiameter>=2:
-            ui.AirShipDivideNumberComboBox.setCurrentText('8')
-        elif airShipDiameter<4 and airShipDiameter>=3:
-            ui.AirShipDivideNumberComboBox.setCurrentText('10')
-        elif airShipDiameter<5 and airShipDiameter>=4:
-            ui.AirShipDivideNumberComboBox.setCurrentText('12')
-        elif airShipDiameter<6 and airShipDiameter>=5:
-            ui.AirShipDivideNumberComboBox.setCurrentText('16')
-        elif airShipDiameter<7 and airShipDiameter>=6:
-            ui.AirShipDivideNumberComboBox.setCurrentText('18')
-        elif airShipDiameter<8 and airShipDiameter>=7:
-            ui.AirShipDivideNumberComboBox.setCurrentText('24')
-        elif airShipDiameter<9 and airShipDiameter>=8:
-            ui.AirShipDivideNumberComboBox.setCurrentText('24')
-        elif airShipDiameter<10 and airShipDiameter>=9:
-            ui.AirShipDivideNumberComboBox.setCurrentText('32')
-        elif airShipDiameter<11 and airShipDiameter>=10:
-            ui.AirShipDivideNumberComboBox.setCurrentText('32')
-        elif airShipDiameter<12 and airShipDiameter>=11:
-            ui.AirShipDivideNumberComboBox.setCurrentText('32')
-        elif airShipDiameter<13 and airShipDiameter>=12:
-            ui.AirShipDivideNumberComboBox.setCurrentText('40')
-        elif airShipDiameter<14 and airShipDiameter>=13:
-            ui.AirShipDivideNumberComboBox.setCurrentText('40')
-        elif airShipDiameter<15 and airShipDiameter>=14:
-            ui.AirShipDivideNumberComboBox.setCurrentText('48')
-        elif airShipDiameter<16 and airShipDiameter>=15:
-            ui.AirShipDivideNumberComboBox.setCurrentText('48')
-        elif airShipDiameter<17 and airShipDiameter>=16:
-            ui.AirShipDivideNumberComboBox.setCurrentText('48')
-        elif airShipDiameter<18 and airShipDiameter>=17:
-            ui.AirShipDivideNumberComboBox.setCurrentText('56')
-        elif airShipDiameter<19 and airShipDiameter>=18:
-            ui.AirShipDivideNumberComboBox.setCurrentText('56')
-        elif airShipDiameter<20 and airShipDiameter>=19:
-            ui.AirShipDivideNumberComboBox.setCurrentText('56')
-        elif airShipDiameter<21 and airShipDiameter>=20:
-            ui.AirShipDivideNumberComboBox.setCurrentText('64')
-        elif airShipDiameter<22 and airShipDiameter>=21:
-            ui.AirShipDivideNumberComboBox.setCurrentText('64')
-        elif airShipDiameter<23 and airShipDiameter>=22:
-            ui.AirShipDivideNumberComboBox.setCurrentText('72')
-        elif airShipDiameter<24 and airShipDiameter>=23:
-            ui.AirShipDivideNumberComboBox.setCurrentText('72')
-        elif airShipDiameter<25 and airShipDiameter>=24:
-             ui.AirShipDivideNumberComboBox.setCurrentText('72')
-        else:
-            if ui.AirShipDivideNumberComboBox.findText('80') < 0:
-                ui.AirShipDivideNumberComboBox.addItem('80')
-            ui.AirShipDivideNumberComboBox.setCurrentText('80')
+        airShipDiameter = float(ui.AirShipLengthLineEdit.text()) * float(ui.AirShipDLRatioLineEdit.text())
+        calc_controller.sync_divide_number("AirShip", airShipDiameter)
     except ValueError:
-       logging.error("请输入正确的数值") 
+        logging.error("请输入正确的数值") 
 #endregion
 #region 风速管理
 def QueryWind():#风压查询 
@@ -1528,6 +1504,21 @@ def SphereSelectPocketSailFilmFromDb():
     except Exception as e:
         logging.error(e)
 
+def AirShipSelectFinSkinFilmFromDb():
+    """飞艇页面：从膜材数据库选择尾翼蒙皮克重（如热缩膜）。"""
+    try:
+        headers = ['编号','产家','材质','厚度(mm)','克重(Kg/㎡)','抗拉强度-经(N/5cm)','抗拉强度-纬(N/5cm)','撕裂强度-径(N)','撕裂强度-纬(N)','剥离负荷-径(N/5cm)','剥离负荷-纬(N/5cm)','断裂伸长率-径（%)','断裂伸长率-纬（%)','透氦率（L/㎡*24h*atm）']
+        dialog = SimpleTableSelectDialog()
+        model = manageFilm.selectAllFilm('FilmTable', headers)
+        dialog.tableView.setModel(model)
+        if dialog.exec_() == QDialog.Accepted:
+            row = dialog.get_selected_row()
+            text = _safe_get_value(row, 4)
+            if text is not None and hasattr(ui, "AirShipFinSkinUnitWeightLineEdit"):
+                ui.AirShipFinSkinUnitWeightLineEdit.setText(text)
+    except Exception as e:
+        logging.error(e)
+
 def SphereSelectWingSailFilmFromDb():
     """气球页面：从膜材数据库选择翼帆材质。"""
     try:
@@ -1631,6 +1622,25 @@ def SphereSelectCableFromDb():
         dialog.tableView.setModel(model)
         if dialog.exec_() == QDialog.Accepted:
             _apply_main_cable(dialog.get_selected_row(), "Sphere")
+    except Exception as e:
+        logging.error(e)
+
+
+def SphereSelectNetBagCableFromDb():
+    """气球页面：从缆绳数据库选择网兜缆绳材料（同步米重与直径）。"""
+    try:
+        headers = ['编号','缆绳材质','缆绳直径(mm)','米重(Kg/m)','破断力(kgf)']
+        dialog = SimpleTableSelectDialog()
+        model = manageCable.selectAllCable('CableTable', headers)
+        dialog.tableView.setModel(model)
+        if dialog.exec_() == QDialog.Accepted:
+            row = dialog.get_selected_row()
+            diam = _safe_get_value(row, 2)
+            unit_w = _safe_get_value(row, 3)
+            if diam is not None and hasattr(ui, "SphereNetBagRopeDiameterLineEdit"):
+                ui.SphereNetBagRopeDiameterLineEdit.setText(diam)
+            if unit_w is not None and hasattr(ui, "SphereNetBagRopeUnitWeightLineEdit"):
+                ui.SphereNetBagRopeUnitWeightLineEdit.setText(unit_w)
     except Exception as e:
         logging.error(e)
 
@@ -2085,22 +2095,19 @@ def add_airship_tail_widgets(ui):
     tail_layout.setContentsMargins(0, 0, 0, 0)
     tail_layout.setSpacing(4)
 
-    ui.AirShipTailSurfaceAreaRatioLineEdit = QLineEdit("0.31")
-    tail_layout.addLayout(create_param_row("尾翼总表面积比率:", ui.AirShipTailSurfaceAreaRatioLineEdit))
     ui.AirShipTailSurfaceAreaLineEdit = QLineEdit()
     ui.AirShipTailSurfaceAreaLineEdit.setReadOnly(True)
     tail_layout.addLayout(create_param_row("尾翼总表面积:", ui.AirShipTailSurfaceAreaLineEdit, "㎡"))
     ui.AirShipTailWeightLineEdit = QLineEdit()
     ui.AirShipTailWeightLineEdit.setReadOnly(True)
-    tail_layout.addLayout(create_param_row("尾翼总质量（参考）:", ui.AirShipTailWeightLineEdit, "kg"))
+    tail_layout.addLayout(create_param_row("尾翼估算质量（参考）:", ui.AirShipTailWeightLineEdit, "kg"))
     ui.AirShipTailDragCoeffLineEdit = QLineEdit()
     ui.AirShipTailDragCoeffLineEdit.setPlaceholderText("自动（模型）")
     ui.AirShipTailDragCoeffLineEdit.setToolTip("留空由模型按尾翼雷诺数、厚度自动计算（约 0.008～0.015，参考面积为尾翼平面面积）；手动填写则覆盖")
     tail_layout.addLayout(create_param_row("尾翼阻力系数:", ui.AirShipTailDragCoeffLineEdit))
     target_layout.addWidget(ui.widget_AirShipTail)
 
-    for name in ("TailSurfaceAreaRatio", "TailDragCoeff"):
-        getattr(ui, f"AirShip{name}LineEdit").textChanged.connect(AirShipCalculateRealTime)
+    ui.AirShipTailDragCoeffLineEdit.textChanged.connect(AirShipCalculateRealTime)
 
 def adjust_ui_layout(ui):
     """
@@ -2112,6 +2119,9 @@ def adjust_ui_layout(ui):
         if not layout: return
         
         labels = []
+        checked_rows = []
+        is_ropes_group = groupbox.objectName().endswith("Ropes")
+        cb_width = 24
         
         def find_row_labels(layout_item):
             if not layout_item: return
@@ -2124,11 +2134,32 @@ def adjust_ui_layout(ui):
             if isinstance(l, QHBoxLayout):
                 if l.objectName() == "horizontalLayout_Section":
                     return
-                # Check first item
+                # Check first item: either plain QLabel or QCheckBox + QLabel
                 if l.count() > 0:
                     first = l.itemAt(0)
-                    if first and first.widget() and isinstance(first.widget(), QLabel):
-                        labels.append(first.widget())
+                    first_w = first.widget() if first else None
+                    if isinstance(first_w, QLabel):
+                        labels.append(first_w)
+                    elif isinstance(first_w, QCheckBox) and l.count() > 1:
+                        second = l.itemAt(1)
+                        second_w = second.widget() if second else None
+                        if isinstance(second_w, QLabel):
+                            checked_rows.append((first_w, second_w))
+                    # 拉点与吊索绳组：统一各列单位宽度与水平对齐，消除参差感
+                    if is_ropes_group:
+                        for k in range(1, l.count()):
+                            w = l.itemAt(k).widget()
+                            if isinstance(w, QLabel) and w not in labels:
+                                txt = w.text().strip()
+                                if txt in ("Kg/m", "kg/m"):
+                                    w.setFixedWidth(44)
+                                    w.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                                elif txt in ("Kg", "kg", "kgf", "mm"):
+                                    w.setFixedWidth(36)
+                                    w.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                                elif txt in ("m", "根", "个", "套"):
+                                    w.setFixedWidth(26)
+                                    w.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             elif isinstance(l, QVBoxLayout):
                 # Recurse
                 for i in range(l.count()):
@@ -2138,20 +2169,24 @@ def adjust_ui_layout(ui):
         for i in range(layout.count()):
             find_row_labels(layout.itemAt(i))
             
-        if not labels: return
+        if not labels and not checked_rows: return
         
-        # Calculate max width
+        # Calculate max width across both plain label rows and checkbox+label rows
         max_width = 0
         for label in labels:
-            width = label.fontMetrics().boundingRect(label.text()).width()
+            width = label.fontMetrics().boundingRect(label.text()).width() + 20
+            max_width = max(max_width, width)
+        for _cb, label in checked_rows:
+            width = cb_width + label.fontMetrics().boundingRect(label.text()).width() + 20
             max_width = max(max_width, width)
         
-        # Add padding for stylesheet padding and safety margin
-        max_width += 20
-        
-        # Apply fixed width
+        # Apply aligned fixed width so the colon edge lines up vertically
         for label in labels:
             label.setFixedWidth(max_width)
+            label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        for cb, label in checked_rows:
+            cb.setFixedWidth(cb_width)
+            label.setFixedWidth(max(max_width - cb_width, 60))
             label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
     # 1. Fixed row height for SpherePage and AirshipPage
@@ -2346,8 +2381,8 @@ if __name__ == "__main__":
 
     app = QApplication(sys.argv)                        
     MainWindow = QWidget()  
-    MainWindow.width = 1000
-    MainWindow.height = 1500                  
+    MainWindow.width = 1480
+    MainWindow.height = 920                  
     ui = ui_form.Ui_Widget()     # ui=GUI的py文件名.类名
     ui.setupUi(MainWindow)
     
@@ -2503,6 +2538,9 @@ if __name__ == "__main__":
         add_select_action(ui.SphereMoorWindLineEdit, lambda: _select_wind_into(ui.SphereMoorWindLineEdit), "从风速数据库选择锚泊风速")
     if hasattr(ui, "SphereCableUnitWeightLineEdit"):
         add_select_action(ui.SphereCableUnitWeightLineEdit, SphereSelectCableFromDb, "从缆绳数据库选择（同步米重、直径、破断力）")
+    if hasattr(ui, "SphereNetBagRopeUnitWeightLineEdit"):
+        add_select_action(ui.SphereNetBagRopeUnitWeightLineEdit, SphereSelectNetBagCableFromDb,
+                          "从缆绳数据库选择网兜缆绳材料（同步米重与直径）")
     
     add_select_action(ui.SphereDiameterLineEdit, lambda: apply_recommended_size("Sphere"),
                       "按当前客户负载、高度、气温与风速智能初选气球直径", "初选")
@@ -2531,6 +2569,9 @@ if __name__ == "__main__":
         add_select_action(ui.PocketSailMaterialLineEdit, SphereSelectPocketSailFilmFromDb, "从膜材数据库选择兜帆材质")
     if hasattr(ui, "WingSailMaterialLineEdit"):
         add_select_action(ui.WingSailMaterialLineEdit, SphereSelectWingSailFilmFromDb, "从膜材数据库选择翼帆材质")
+    if hasattr(ui, "AirShipFinSkinUnitWeightLineEdit"):
+        add_select_action(ui.AirShipFinSkinUnitWeightLineEdit, AirShipSelectFinSkinFilmFromDb,
+                          "从膜材数据库选择尾翼蒙皮（如热缩膜 0.05 kg/㎡）")
     if hasattr(ui, "WingSailRodUnitWeightLineEdit"):
         add_select_action(ui.WingSailRodUnitWeightLineEdit, SphereSelectWingSailRodFromDb, "从管材数据库选择碳纤维杆米重")
     
@@ -2635,6 +2676,41 @@ if __name__ == "__main__":
     ui.radioButton_dark_theme.clicked.connect(set_theme_dark)
     ui.radioButton_auto_theme.clicked.connect(set_theme_auto)
     ui.checkBox_auto_theme.stateChanged.connect(lambda state: toggle_auto_theme(state == 2))  # 2 = Qt.Checked
+
+    # 关于页：中英文语言切换卡片
+    import i18n
+    frame_lang = QtWidgets.QFrame(ui.groupBox_7)
+    frame_lang.setObjectName("frame_language")
+    frame_lang.setFrameShape(QtWidgets.QFrame.StyledPanel)
+    lang_lay = QHBoxLayout(frame_lang)
+    lang_lay.setContentsMargins(15, 10, 15, 10)
+    lang_lay.setSpacing(20)
+    lbl_lang = QLabel("🌐 语言设置 / Language", frame_lang)
+    lbl_lang.setStyleSheet("font-weight: bold;")
+    ui.radioButton_lang_zh = QRadioButton("简体中文", frame_lang)
+    ui.radioButton_lang_en = QRadioButton("English", frame_lang)
+    lang_group = QButtonGroup(frame_lang)
+    lang_group.addButton(ui.radioButton_lang_zh)
+    lang_group.addButton(ui.radioButton_lang_en)
+    lang_lay.addWidget(lbl_lang)
+    lang_lay.addWidget(ui.radioButton_lang_zh)
+    lang_lay.addWidget(ui.radioButton_lang_en)
+    lang_lay.addStretch(1)
+    ui.verticalLayout_7.addWidget(frame_lang)
+
+    def set_language(code):
+        i18n.set_lang(code)
+        i18n.apply_language_to_tree(MainWindow)
+        apply_theme()
+        if hasattr(ui, "DesignStudioPage"):
+            ui.DesignStudioPage.refresh_from_controller(ui.DesignStudioPage.active_prefix)
+            ui.DesignStudioPage.view3d.canvas.update()
+
+    ui.radioButton_lang_zh.clicked.connect(lambda: set_language("zh"))
+    ui.radioButton_lang_en.clicked.connect(lambda: set_language("en"))
+    saved_lang = i18n.load_saved_lang()
+    ui.radioButton_lang_en.setChecked(saved_lang == "en")
+    ui.radioButton_lang_zh.setChecked(saved_lang != "en")
   
     ui.WindAddPushButton.clicked.connect(ManageInsertWind)# 风压管理-添加
     ui.WindDeletedPushButton.clicked.connect(ManageDeleteWind)# 风压管理-删除
@@ -2688,6 +2764,12 @@ if __name__ == "__main__":
     ui.SphereDiameterLineEdit.textChanged.connect(SphereDivideNumberCalculate)  # 球体直径改变时自动评估开片数
     ui.AirShipLengthLineEdit.textChanged.connect(AirShipDivideNumberCalculate)  # 飞艇长度改变时自动评估开片数
     ui.AirShipDLRatioLineEdit.textChanged.connect(AirShipDivideNumberCalculate)  # 飞艇径长比改变时自动评估开片数
+    if hasattr(ui, "SphereRollWidthLineEdit"):
+        ui.SphereRollWidthLineEdit.textChanged.connect(SphereDivideNumberCalculate)
+    if hasattr(ui, "AirShipRollWidthLineEdit"):
+        ui.AirShipRollWidthLineEdit.textChanged.connect(AirShipDivideNumberCalculate)
+    ui.SphereSewWidthComboBox.currentTextChanged.connect(SphereDivideNumberCalculate)
+    ui.AirShipSewWidthComboBox.currentTextChanged.connect(AirShipDivideNumberCalculate)
 
     # 设置新增缆绳配件的默认值
     # 球体页面默认值
@@ -2840,7 +2922,7 @@ if __name__ == "__main__":
                         return res
                 w = item.widget()
                 if w is not None:
-                    inner = w.widget() if hasattr(w, "widget") and callable(w.widget) else None
+                    inner = w.widget() if isinstance(w, QtWidgets.QScrollArea) else None
                     if inner is not None and inner.layout() is not None:
                         res = find_row_layout(inner.layout(), target)
                         if res is not None:
@@ -2896,7 +2978,11 @@ if __name__ == "__main__":
         for _prefix, _page in (("Sphere", ui.SpherePage), ("AirShip", ui.AirshipPage)):
             page_layout = _page.layout()
             for _eq in all_equip:
-                bind_one(page_layout, getattr(ui, f"{_prefix}{_eq}CheckBox", None))
+                cb_eq = getattr(ui, f"{_prefix}{_eq}CheckBox", None)
+                if cb_eq is not None:
+                    # 有效载荷/机载设备默认全部勾选（飞艇不设网兜，NetBag 始终不勾选）
+                    cb_eq.setChecked(not (_prefix == "AirShip" and _eq == "NetBag"))
+                bind_one(page_layout, cb_eq)
             for _pull, _rating in pull_companions.items():
                 comp = getattr(ui, f"{_prefix}{_rating}", None)
                 bind_one(page_layout, getattr(ui, f"checkBox_{_prefix}{_pull}Enable", None),
@@ -2998,12 +3084,22 @@ if __name__ == "__main__":
     # 初始化时也执行一次，确保初始状态正确
     # on_tab_changed(ui.tabWidget.currentIndex())
 
+    from design_studio import setup_design_studio
+    studio = setup_design_studio(ui, MainWindow, open_drag_dialog)
+    studio.set_dark(get_theme_style() == DARK_THEME)
+
     SphereCalculate()
     AirShipCalculate()
     SphereDivideNumberCalculate()
     AirShipDivideNumberCalculate()
+    studio.refresh_from_controller("Sphere")
 
     MainWindow.resize(MainWindow.width, MainWindow.height)
+    studio.restore_workspace_state()
+    if i18n.get_lang() == "en":
+        set_language("en")
+    else:
+        studio.refresh_from_controller(studio.active_prefix)
     MainWindow.show()
     sys.exit(app.exec_())
 #endregion

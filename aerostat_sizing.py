@@ -127,6 +127,18 @@ def _required_cable_breaking_kn(inp, res) -> float:
     return need if math.isfinite(need) else 0.0
 
 
+def min_engineering_cable_diameter_mm(volume_m3: float) -> float:
+    """按囊体体积给定工程最小主缆直径（mm），避免低风速下按静破断力误选过细、不耐磨/不适于绞车卷绕的细绳。"""
+    v = max(float(volume_m3 or 0.0), 0.0)
+    if v >= 750.0:
+        return 6.0
+    if v >= 350.0:
+        return 5.0
+    if v >= 120.0:
+        return 4.0
+    return 3.0
+
+
 def match_lightest_cable(
     build_inp_fn: Callable[[CableSpec, Optional[FilmEntry]], object],
     candidates: List[CableEntry],
@@ -312,7 +324,10 @@ def recommend_designs(
         def _build(c_spec, f_ent, _s=sz, _r=ratio):
             return make_inp_for_geom(_s, _r, c_spec, f_ent)
 
-        inp, res, cable, film, _ = match_lightest_cable_and_film(_build, cables, films, base_cable, auto_film)
+        probe_inp = _build(base_cable, None)
+        d_min = min_engineering_cable_diameter_mm(getattr(probe_inp, "volume", 0.0))
+        geom_cables = [c for c in cables if c.diameter_mm >= d_min - 1e-9] or cables
+        inp, res, cable, film, _ = match_lightest_cable_and_film(_build, geom_cables, films, base_cable, auto_film)
         prelim.append((sz, ratio, inp, res, cable, film))
 
     # 对所有初步合格（工作风+生存风均合格）的候选点补算完整最大允许风速

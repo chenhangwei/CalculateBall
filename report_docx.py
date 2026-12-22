@@ -410,7 +410,9 @@ class Report:
         for _ in range(3):
             doc.add_paragraph()
         info = self.info
-        rows = [("项目名称", info.get("project") or self.title), ("报告编号", info.get("number") or "—"),
+        rows = [("项目名称", info.get("project") or self.title),
+                ("项目描述", info.get("description") or "—"),
+                ("报告编号", info.get("number") or "—"),
                 ("版本", info.get("version") or "V1.0"), ("编制单位", info.get("organization") or "—"),
                 ("编制", info.get("author") or "—"), ("审核", info.get("reviewer") or "—"),
                 ("批准", info.get("approver") or "—"), ("编制日期", self.date.strftime("%Y年%m月%d日"))]
@@ -727,7 +729,7 @@ class Report:
                       + ("球体锚泊主绳沿圆周均布、与地面夹角 γ：按只受拉绳系求平衡，迎风侧绳张紧、背风侧绳松弛退出，"
                          "扫描风向取受力最大的一根；风阻大于 L·cotγ 时按球体压向地面、迎风绳承担全部水平力处理。"
                          if self.is_sphere else
-                         "飞艇头锥迎风锚泊在锚泊塔上，头锥合力 R = √(D² + L²) 经头锥锚泊绳逐级分配到头锥锚泊拉点；头锥为金属连接件，无浮力，计入重量。"))
+                         "飞艇头锥迎风锚泊在锚泊塔上，旋转头锥仅承受水平风阻载荷 D 并经头锥拉绳逐级分配到头锥拉点；向上的地面满充净浮力与气动升力合力 L 由腹下锚泊绳向下拉住抵消；头锥为金属连接件，无浮力，计入重量。"))
         if not self.is_sphere:
             self.equation("N_hull = (k₂ − k₁)·sin2α·cos(α/2)·S(x₀) + η·C_dc·A_p·sin²α",
                           "艇身攻角法向力（Jones–DeLaurier）：第一项为势流（Munk）项，S(x₀) 取 0.75 倍最大截面面积；第二项为横流项。"
@@ -764,12 +766,24 @@ class Report:
         if not self.figure("shape", "外形与副气囊示意"):
             self.note("（外形示意图未生成）")
         if not self.is_sphere:
-            tail = [("尾翼总平面面积", self.u("FinPlanform"), "m²"), ("尾翼总面积 / V^(2/3)", self.u("FinAreaRatio"), "—"),
-                    ("尾翼几何体积（估算，不计入浮力）", self.u("FinVolumeGeo"), "m³"), ("采用的尾翼阻力系数", self.u("TailDragUsed"), "—"),
+            tail = [("尾翼翼型 / 相对厚度", f"{self.u('FinAirfoil') or 'NACA 0015'}（t/c={self.u('FinThickness') or '—'}）", "—"),
+                    ("尾部布置 / 片数 / AR", f"{self.u('FinLayout') or '十字型 (+)'} / {self.u('FinCount') or '4'} 片 / {self.u('FinAspect') or '—'}", "—"),
+                    ("尾翼结构与充气 / 配平", f"{self.u('FinStructure') or '—'} / {self.u('FinTrimMode') or '—'}", "—"),
+                    ("根弦 / 梢弦 / MAC", self.u("FinRootTipChord"), "m"),
+                    ("前缘后掠角 / 根梢比", f"{self.u('FinSweepAngle') or '—'}° / {self.u('FinTaperRatio') or '—'}", "—"),
+                    ("翼展/艇径比 (b_f/D)", self.u("FinSpanRatio"), "—"),
+                    ("尾翼总平面面积", self.u("FinPlanform"), "m²"), ("采用特征面积比 S/V^(2/3)", self.u("FinAreaRatio"), "—"),
+                    ("尾翼总表面积（湿面积）", self.u("TailSurfaceArea"), "m²"), ("尾翼几何体积（估算）", self.u("FinVolumeGeo"), "m³"),
+                    ("尾翼结构质量", self.u("TailWeight"), "kg"), ("尾翼浮力 / 配重 / 净增重", self.u("FinTrimSummary"), "—"),
+                    ("采用的尾翼阻力系数", self.u("TailDragUsed"), "—"),
+                    ("尾翼雷诺数 / 单片CLα", self.u("FinRe"), "—"),
                     ("采用的升力线斜率 CLα", self.u("CLAlphaUsed"), "/rad"), ("尾翼/Munk 力矩比", self.u("StabilityMargin"), "—"),
+                    ("静稳定性评定", self.u("StabilityStatus"), "—"),
                     ("工作风气动升力", self.u("AeroLift"), "kgf")]
             tail = [(a, b or "—", c) for a, b, c in tail]
             self.kv_table("尾翼与气动稳定性", tail)
+            if self.images.get("tail"):
+                self.figure("tail", "尾翼平面裁剪尺寸、翼型剖面与静稳定性分析")
 
     def result_gas(self):
         gas, inp = self.gas, self.inp
@@ -812,6 +826,43 @@ class Report:
                 + (f" 滞空 {inp.stay_days:g} 天，氦气逸出 {gas['leak_volume']:.3f} m³，毛浮力由 {gas['lift_start_kg']:.1f} kgf 降至 "
                    f"{gas['lift_end_kg']:.1f} kgf，设计以滞空末期为准。" if inp.stay_days > 0 else ""))
         self.para(text)
+        thermal = self.res.get("thermal")
+        if thermal is not None:
+            sc_loss = gas.get("night_supercool_lift_loss_kg", 0.0)
+            self.para(
+                f"双区双节点稳态热平衡估算（太阳辐射—对流—红外，微风 {thermal.get('thermal_wind_m_s', inp.thermal_wind_m_s):.1f} m/s，"
+                f"辐照 {inp.solar_irradiance_w_m2:.0f} W/m²，反照率 {inp.surface_albedo:.2f}）："
+                f"白天氦气超温 ΔT = {thermal['day_superheat_k']:+.1f} K（向阳面蒙皮最高温 {thermal['film_max_temp_c']:.1f} ℃，"
+                f"外/内对流换热系数 {thermal['h_conv_w_m2k']:.1f}/{thermal['h_int_w_m2k']:.1f} W/(m²·K)）；"
+                f"夜间晴空辐射过冷 ΔT = {thermal['night_supercool_k']:+.1f} K"
+                + (f"（对应夜间过冷浮力损失 {sc_loss:.1f} kgf，已计入控制毛浮力与副气囊收缩容积）" if sc_loss > 0.05 else "")
+                + "。"
+            )
+        hc = self.res.get("helium_charge")
+        if hc is not None:
+            tail_txt = f"（含充氦尾翼 {hc['extra_gas_volume_m3']:.1f} m³）" if hc["extra_gas_volume_m3"] > 0.05 else ""
+            makeup_txt = f"；滞空期间逸出补气另需参考 {hc['makeup_bottles']} 瓶（{hc['makeup_nm3']:.1f} Nm³）" if hc["makeup_bottles"] > 0 else ""
+            self.para(
+                f"首次预充{hc['gas_type']}与 {hc['cylinder_water_l']:g} L 高压气瓶配备"
+                f"（场地海拔 {inp.altitude:g} m，气压 {hc['field_pressure_kpa']:.2f} kPa，充气温度 {hc['fill_temp_c']:.1f} ℃，"
+                f"充装损耗余量 {hc['loss_margin_pct']:g}%）：首次需充现场几何体积 {hc['fill_volume_site_m3']:.1f} m³{tail_txt}，"
+                f"折合 0 ℃ 标况 {hc['fill_volume_nm3']:.1f} Nm³（20 ℃ 工业标方 {hc['fill_volume_sm3']:.1f} Sm³，质量 {hc['fill_mass_kg']:.1f} kg）。"
+                f"按单瓶 {hc['bottle_pressure_mpa']:g} MPa 满充、留存 {hc['residual_pressure_mpa']:g} MPa 残压并计入高压实际气体压缩因子 Z = {hc['bottle_z_full']:.3f}，"
+                f"单瓶有效产出 {hc['bottle_usable_nm3']:.2f} Nm³（现场可充 {hc['bottle_usable_site_m3']:.2f} m³/瓶），"
+                f"首次预充共需备 {hc['bottles_required']} 瓶（精确 {hc['bottles_exact']:.1f} 瓶，钢瓶毛重约 {hc['cylinder_gross_weight_kg']:.0f} kg）{makeup_txt}。"
+            )
+        fan = self.res.get("ballonet_fan")
+        if fan is not None and fan.get("q_req_m3_h", 0.0) > 0:
+            cool_q = fan.get("q_req_cooling_m3_h", 0.0)
+            cool_note = f"，过云骤冷热收缩补气 {cool_q:.0f} m³/h" if cool_q > 1.0 else ""
+            if fan.get("fan_ok") is not None:
+                self.para(f"副气囊风机 P-Q 校核（下降速度 {inp.climb_speed:g} m/s，内压 {fan['operating_kpa']*1000:.0f} Pa{cool_note}）："
+                          f"控制补气需求 {fan['q_req_m3_h']:.0f} m³/h，风机可用风量 {fan['q_avail_m3_h']:.0f} m³/h，"
+                          f"最大安全下降速度 {fan['max_safe_descent_m_s']:.2f} m/s（{'合格' if fan['fan_ok'] else '不足'}）。")
+            else:
+                self.para(f"副气囊补气需求（下降速度 {inp.climb_speed:g} m/s，内压 {fan['operating_kpa']*1000:.0f} Pa{cool_note}）："
+                          f"控制补气需求 {fan['q_req_m3_h']:.0f} m³/h；建议鼓风机选型参考 Q_max ≥ {fan['recommended_q_max_m3_h']:.0f} m³/h、"
+                          f"P_max ≥ {fan['recommended_p_max_kpa']*1000:.0f} Pa。")
         for item in list(gas["alarms"]) + list(gas["warnings"]):
             self.para("注意：" + item, indent=False, size=11, color=ORANGE)
 
@@ -947,6 +998,23 @@ class Report:
             rows.append(("运行超压", f"{film['operating_kpa'] * 1000:.0f} Pa", f"≥ {film['required_kpa'] * 1000:.0f} Pa",
                          "合格" if film["operating_kpa"] + 1e-12 >= film["required_kpa"] else ("不合格" if working else "提示")))
         rows.append(("膜材安全系数", n(film["sf"]), f"≥ {sf_film:g}", verdict_of(film["sf"], sf_film)))
+        head_kpa = film.get("hydrostatic_head_kpa")
+        if head_kpa is not None and head_kpa > 1e-6 and film.get("top_sf") is not None:
+            rows.append((f"囊顶膜材安全系数（含静水压头 +{head_kpa * 1000:.0f} Pa）", n(film["top_sf"]), f"≥ {sf_film:g}",
+                         verdict_of(film["top_sf"], sf_film)))
+        if case.get("trim_aoa_deg") is not None:
+            rows.append(("实时平衡配平攻角 α", f"{case['trim_aoa_deg']:.2f}°", "力矩平衡解", "—"))
+        bending = case.get("bending")
+        if bending is not None and bending.get("wrinkle_sf") is not None:
+            req_w = 1.5 if working else 1.1
+            rows.append((f"囊体纵向抗弯起皱（M_max={bending['m_max_knm']:.1f} / M_crit={bending['m_crit_knm']:.1f} kN·m）",
+                         n(bending["wrinkle_sf"]), f"≥ {req_w:g}",
+                         "合格" if bending["wrinkle_sf"] >= req_w else ("不合格" if (working and bending["wrinkle_sf"] < 1.0) else "提示")))
+        bridle_asym = case.get("bridle_asym")
+        if bridle_asym is not None:
+            rows.append((f"前后非对称吊索（后/前 {force_text(bridle_asym['aft_total_kn'])} / {force_text(bridle_asym['fore_total_kn'])}）",
+                         f"{bridle_asym['asymmetry_ratio']:.2f}×", "前吊索不松弛",
+                         "提示" if bridle_asym["fore_slack"] else "合格"))
         for rope in case.get("ropes", []):
             if not rope["is_pull"]:
                 rows.append((f"{rope['label']}（{rope['count']} 根）· 单根 {force_text(rope['load'])}", n(rope["sf"]),
@@ -966,8 +1034,11 @@ class Report:
                 ("地面满充净浮力", force_text(moor["net_lift"]), "—"), ("峰值风阻", force_text(moor["drag"]), "—"),
                 ("气动升力", force_text(moor["aero_lift"]), "—")]
         if moor["main_tension"] is not None:
-            label = "最不利锚泊主绳拉力" if moor["mode"] == "sphere" else "头锥合力"
+            label = "最不利锚泊主绳拉力" if moor["mode"] == "sphere" else "头锥拉力（水平风阻）"
             rows.append((label, force_text(moor["main_tension"]), "—"))
+        if moor["mode"] != "sphere":
+            v_hold = moor.get("vertical_tie_down", max(moor["net_lift"], 0.0) + moor["aero_lift"])
+            rows.append(("腹下锚泊绳竖向抵消力（净浮力+升力）", force_text(v_hold), "—"))
         if moor["mode"] == "sphere" and moor["taut"] is not None:
             rows.append(("张紧锚泊主绳 / 最不利风向", f"{moor['taut']}/{moor['main_count']} 根，{moor['direction_deg']:.0f}°", "—"))
         self.kv_table("锚泊工况受力", rows)

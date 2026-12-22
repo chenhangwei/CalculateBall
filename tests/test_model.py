@@ -8,7 +8,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import aerostat_wind as aw  # noqa: E402
 from aerostat_model import (CableSpec, DesignInputs, MooringSpec, Requirements, RopeStage, analyze,  # noqa: E402
                             anchor_line_tensions, hull_aero_areas, staged_rope_loads)
-from aerostat_physics import KELVIN, calculate_buoyant_lift, gas_cell_lift, kg_to_kn  # noqa: E402
+from aerostat_physics import (KELVIN, LAPSE_RATE, R_AIR_KPA, calculate_buoyant_lift,  # noqa: E402
+                              gas_cell_lift, kg_to_kn)
 from Airship import Airship  # noqa: E402
 from Sphere import Sphere  # noqa: E402
 
@@ -92,7 +93,7 @@ class LiftDefinitionTests(unittest.TestCase):
 
     def air_density(self, altitude, temp_c):
         from aerostat_physics import calculate_air_pressure
-        return calculate_air_pressure(altitude) / (0.2869 * (temp_c + KELVIN))
+        return calculate_air_pressure(altitude) / (R_AIR_KPA * (temp_c + KELVIN))
 
     def test_field_total_lift_and_altitude_loss(self):
         inp = sphere_inputs(altitude=800.0, field_temp_c=20.0, purity=98.0, fill_fraction=0.9)
@@ -146,10 +147,21 @@ class GasTests(unittest.TestCase):
         inp = sphere_inputs(aux_ratio=0.0, gas_type="氦气", purity=99.0)
         r = analyze(inp)
         z = inp.altitude + inp.target_height
-        t = 20.0 - 0.00649 * inp.target_height
+        t = 20.0 - LAPSE_RATE * inp.target_height
         expected = calculate_buoyant_lift(inp.volume, z, "氦气", t, 0.0, 99.0,
                                           field_altitude_m=inp.altitude, field_temp_c=inp.field_temp_c)
         self.assertAlmostEqual(r["gas"]["lift_governing_kg"], expected, delta=1e-6 * expected)
+
+    def test_dynamic_aero_at_q_updates_trim_across_wind_cases(self):
+        # 当提供 aero_at_q 时，工作风与生存风应分别求解出不同的配平攻角和气动面积
+        def aero_cb(q_kpa, net_lift_kn):
+            aoa = 2.0 + 10.0 * q_kpa
+            return 10.0 * (1.0 + 0.05 * aoa), 2.0 * aoa, aoa
+
+        res = analyze(sphere_inputs(aero_at_q=aero_cb))
+        self.assertIsNotNone(res["work"]["trim_aoa_deg"])
+        self.assertIsNotNone(res["survival"]["trim_aoa_deg"])
+        self.assertGreater(res["survival"]["trim_aoa_deg"], res["work"]["trim_aoa_deg"])
 
     def test_gas_cell_matches_buoyant_lift_when_not_vented(self):
         cell = gas_cell_lift(1000.0, 800.0, 0.99, 0.0, 15.0, 0.0, 15.0, 0.0, "氦气")
@@ -576,9 +588,25 @@ class MooringTests(unittest.TestCase):
         self.assertAlmostEqual(storm["stages"][0]["load"], storm["main_tension"], places=12)
         self.assertIsNotNone(storm["pull"]["sf"])
 
-    def test_nose_mooring_uses_resultant_of_drag_and_lift(self):
+    def test_nose_mooring_takes_drag_only_and_vertical_tied_by_mooring_lines(self):
         m = analyze(self._moor_inputs("nose"))["mooring"]
-        self.assertAlmostEqual(m["resultant"], math.hypot(m["drag"], max(m["net_lift"], 0.0) + m["aero_lift"]), places=12)
+        self.assertAlmostEqual(m["main_tension"], m["drag"], places=12)
+        self.assertAlmostEqual(m["resultant"], m["drag"], places=12)
+        self.assertAlmostEqual(m["vertical_tie_down"], max(m["net_lift"], 0.0) + m["aero_lift"], places=12)
+
+    def test_helium_tail_couples_into_expansion_and_contraction(self):
+        base = analyze(sphere_inputs(target_height=1000.0, temp_diff_c=15.0, superheat_k=8.0, aux_ratio=0.35, fill_fraction=0.78))
+        with_tail = analyze(sphere_inputs(target_height=1000.0, temp_diff_c=15.0, superheat_k=8.0, aux_ratio=0.35, fill_fraction=0.78,
+                                          extra_gas_volume_m3=120.0))
+        # 充氦尾翼膨胀推入主囊：推荐主囊充盈度降低、热膨胀后主囊充盈度更高、压力高度更低
+        self.assertLess(with_tail["gas"]["fill_recommended"], base["gas"]["fill_recommended"])
+        self.assertGreater(with_tail["gas"]["fill_target_raw"], base["gas"]["fill_target_raw"])
+        self.assertLess(with_tail["gas"]["pressure_height"], base["gas"]["pressure_height"])
+        # 夜间降温收缩时尾翼保持满充，主囊副气囊所需补气空气容积更大
+        self.assertGreater(with_tail["gas"]["aux_air_cold"], base["gas"]["aux_air_cold"])
+        # 总毛浮力增加且副气囊风机流量需求计入充氦尾翼体积
+        self.assertGreater(with_tail["gas"]["lift_governing_kg"], base["gas"]["lift_governing_kg"])
+        self.assertGreater(with_tail["ballonet_fan"]["q_req_m3_h"], base["ballonet_fan"]["q_req_m3_h"])
 
     def test_mooring_failures_do_not_affect_work_case(self):
         stages = [RopeStage("MoorMainRope", "锚泊主绳", 8, 0.01)]
@@ -607,7 +635,8 @@ class LiftStepsTests(unittest.TestCase):
     CASES = ({}, {"fill_fraction": 0.8}, {"fill_fraction": 1.0, "altitude": 2000.0, "target_height": 1500.0},
              {"fill_temp_c": 32.0, "temp_diff_c": 12.0, "superheat_k": 6.0},
              {"stay_days": 15.0, "leakage_rate": 0.002, "purity_decay_per_day": 0.1},
-             {"fill_end_target": 0.9, "stay_days": 30.0, "leakage_rate": 0.003})
+             {"fill_end_target": 0.9, "stay_days": 30.0, "leakage_rate": 0.003},
+             {"extra_gas_volume_m3": 80.0, "target_height": 1000.0, "temp_diff_c": 12.0, "superheat_k": 6.0})
 
     def test_steps_add_up_to_the_governing_lift(self):
         for case in self.CASES:
@@ -776,6 +805,62 @@ class SmartSizingTests(unittest.TestCase):
         self.assertTrue(res["work"]["mean"]["flyable"])
         self.assertTrue(res["work"]["peak"]["flyable"])
         self.assertGreater(res["static_net_kg"], 0.026 * 100.0)
+
+
+class Phase2StructuralBridleVivTests(unittest.TestCase):
+    def test_hydrostatic_pressure_head_and_top_stress(self):
+        base = analyze(sphere_inputs(overpressure_kpa=0.5, film_strength_n5cm=2000.0))["work"]["film"]
+        with_head = analyze(sphere_inputs(overpressure_kpa=0.5, film_strength_n5cm=2000.0,
+                                          include_hydrostatic_head=True))["work"]["film"]
+        self.assertGreater(base["hydrostatic_head_kpa"], 0.05)
+        self.assertGreater(base["top_stress"], base["stress"])
+        self.assertAlmostEqual(with_head["stress"], base["top_stress"], places=9)
+        self.assertLess(with_head["sf"], base["sf"])
+
+    def test_airship_hull_bending_and_wrinkle_check(self):
+        ship = Airship(32.0, 0.25, 0.3, 32, 40)
+        vol, surf = ship.calculate_volume(), ship.calculate_surface_area()
+        base = dict(
+            shape="airship", volume=vol, surface_area=surf, max_radius=ship.b,
+            aux_geometry=ship.auxiliary_geometry, aux_unit_weight=0.2, fixed_mass=350.0,
+            drag_area=2.5, altitude=100.0, target_height=100.0, field_temp_c=20.0,
+            aux_ratio=0.1, terrain=B, hull_length=32.0, x_tether_ratio=0.42,
+            payload_weight_kn=1.5, tail_weight_kn=0.4, nose_weight_kn=0.15,
+            work_wind=aw.WindProfile(aw.MODE_REF10, B, 100.0, speed=10.0),
+            cable=CableSpec(diameter_m=0.008, unit_weight_kg_m=0.04, breaking_force_kn=50.0),
+            requirements=Requirements(),
+        )
+        ok_res = analyze(DesignInputs(**base, overpressure_kpa=0.8))["work"]
+        low_p_res = analyze(DesignInputs(**base, overpressure_kpa=0.05))["work"]
+        self.assertIsNotNone(ok_res["bending"])
+        self.assertGreater(ok_res["bending"]["m_max_knm"], 0.0)
+        self.assertGreater(ok_res["bending"]["wrinkle_sf"], 1.5)
+        self.assertTrue(low_p_res["bending"]["wrinkled"])
+        self.assertTrue(any("起皱" in f for f in low_p_res["failures"]))
+
+    def test_fore_aft_bridle_asymmetry_and_fore_slackening(self):
+        from aerostat_model import fore_aft_bridle_loads
+        # 无风竖直主缆（γ=90°），对称前后角（30°/30°）时前后平分
+        calm = fore_aft_bridle_loads(10.0, 90.0, 30.0, 30.0, fore_legs=1, aft_legs=1, nonuniformity=1.0)
+        self.assertFalse(calm["fore_slack"])
+        self.assertAlmostEqual(calm["fore_total_kn"], calm["aft_total_kn"], places=6)
+        self.assertAlmostEqual(calm["fore_total_kn"] * math.cos(math.radians(30.0)) * 2.0, 10.0, places=6)
+
+        # 强风倾角增大（主缆与水平夹角 γ=45° < 90°-30°=60°），前吊索松弛、后吊索独担全载
+        windy = fore_aft_bridle_loads(10.0, 45.0, 30.0, 30.0, fore_legs=1, aft_legs=1, nonuniformity=1.0)
+        self.assertTrue(windy["fore_slack"])
+        self.assertAlmostEqual(windy["fore_total_kn"], 0.0, places=6)
+        self.assertAlmostEqual(windy["aft_total_kn"], 10.0, places=6)
+        self.assertAlmostEqual(windy["asymmetry_ratio"], 2.0, places=6)
+
+    def test_cable_viv_modes_adjust_drag_and_drift(self):
+        bare = analyze(sphere_inputs(cable=CableSpec(0.01, 0.04, 1.2, 50.0, viv_mode="none")))["work"]
+        viv = analyze(sphere_inputs(cable=CableSpec(0.01, 0.04, 1.2, 50.0, viv_mode="bare_viv")))["work"]
+        faired = analyze(sphere_inputs(cable=CableSpec(0.01, 0.04, 1.2, 50.0, viv_mode="faired")))["work"]
+        self.assertGreater(viv["cable_cd_eff"], bare["cable_cd_eff"])
+        self.assertLess(faired["cable_cd_eff"], bare["cable_cd_eff"])
+        self.assertGreater(viv["mean"]["drift"], bare["mean"]["drift"])
+        self.assertLess(faired["mean"]["drift"], bare["mean"]["drift"])
 
 
 if __name__ == "__main__":

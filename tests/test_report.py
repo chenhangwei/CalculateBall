@@ -208,10 +208,21 @@ class ReportPptxTests(unittest.TestCase):
             def isChecked(self):
                 return self._v
 
+        class _Edit:
+            def __init__(self, val):
+                self._v = val
+
+            def text(self):
+                return self._v
+
+            def setText(self, val):
+                self._v = val
+
         fake_ui = SimpleNamespace(
             PrintPage=None,
             radioButton_PrintSphere=_Check(True),
             reportOptionBoxes={"open_after": _Check(True)},
+            reportInfoEdits={"project": _Edit("示范项目"), "description": _Edit("500m 通信系留方案")},
         )
         with patch.object(report_export, "default_filename", return_value="测试报告"), \
              patch.object(report_export, "export_ppt_report", return_value="a.pptx"), \
@@ -242,11 +253,22 @@ class ReportPptxTests(unittest.TestCase):
             def isChecked(self):
                 return self._v
 
+        class _Edit:
+            def __init__(self, val):
+                self._v = val
+
+            def text(self):
+                return self._v
+
+            def setText(self, val):
+                self._v = val
+
         fake_ui = SimpleNamespace(
             PrintPage=None,
             SpherePage=None,
             radioButton_PrintSphere=_Check(True),
             reportOptionBoxes={"open_after": _Check(False)},
+            reportInfoEdits={"project": _Edit("示范项目"), "description": _Edit("500m 通信系留方案")},
         )
         with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
             from PyQt5.QtCore import QSettings
@@ -268,6 +290,62 @@ class ReportPptxTests(unittest.TestCase):
             finally:
                 s.setValue("data_dir", old_data)
                 s.setValue("export_dir", old_export)
+
+    def test_save_and_export_require_project_name_and_description(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import page_state
+        import report_export
+
+        class _Check:
+            def __init__(self, val):
+                self._v = val
+
+            def isChecked(self):
+                return self._v
+
+        class _Edit:
+            def __init__(self, val=""):
+                self._v = val
+
+            def text(self):
+                return self._v
+
+            def setText(self, val):
+                self._v = val
+
+        fake_ui = SimpleNamespace(
+            PrintPage=None,
+            SpherePage=None,
+            SphereDiameterLineEdit=_Edit("15"),
+            radioButton_PrintSphere=_Check(True),
+            reportOptionBoxes={"open_after": _Check(False)},
+            reportInfoEdits={"project": _Edit(""), "description": _Edit("")},
+        )
+        # Missing project/description + user cancels modal -> abort without opening QFileDialog
+        with patch.object(report_export, "ensure_project_metadata", return_value=None), \
+             patch.object(report_export.QFileDialog, "getSaveFileName") as exp_dlg, \
+             patch.object(page_state.QFileDialog, "getSaveFileName") as save_dlg:
+            self.assertIsNone(page_state.save_page(fake_ui, "Sphere"))
+            self.assertIsNone(report_export.export_dialog(fake_ui))
+            self.assertIsNone(report_export.export_ppt_dialog(fake_ui))
+            self.assertIsNone(report_export.export_dxf_dialog(fake_ui))
+            self.assertEqual(exp_dlg.call_count, 0)
+            self.assertEqual(save_dlg.call_count, 0)
+
+        # Filled project & description -> ensure_project_metadata passes without prompting and filename carries project
+        fake_ui.reportInfoEdits["project"].setText("高空通信方案A")
+        fake_ui.reportInfoEdits["description"].setText("海拔1200m，50kg载荷")
+        self.assertEqual(
+            report_export.ensure_project_metadata(fake_ui),
+            ("高空通信方案A", "海拔1200m，50kg载荷"),
+        )
+        old_hook = page_state.hooks["get_info"]
+        page_state.hooks["get_info"] = lambda: report_export.get_info(fake_ui)
+        try:
+            self.assertTrue(page_state.default_filename(fake_ui, "Sphere").startswith("高空通信方案A_"))
+        finally:
+            page_state.hooks["get_info"] = old_hook
 
 
 if __name__ == "__main__":

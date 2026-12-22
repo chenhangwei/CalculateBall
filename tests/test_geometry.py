@@ -83,6 +83,59 @@ class AirshipGeometryTests(unittest.TestCase):
         self.assertEqual(self.ship.auxiliary_geometry(0), (0.0, 0.0))
         self.assertEqual(Sphere(10, 1, 32, 40).auxiliary_geometry(0), (0.0, 0.0))
 
+    def test_non_ellipsoid_profiles_aux_volume_and_membrane_stress(self):
+        from aerostat_model import revolution_membrane_stress
+        for prof in ("TCOM 系留泪滴型（适合系留飞艇）", "NPL 经典低阻型（适合飞行飞艇）", "GNVR 工业组合型（适合大载重系留/运输）"):
+            sh = Airship(30, 0.30, 0.35, 32, 40, profile=prof)
+            area, h = sh.auxiliary_geometry(0.20)
+            self.assertGreater(area, 0.0)
+            self.assertGreater(h, 0.0)
+            self.assertAlmostEqual(sh._cap_volume(h), 0.20 * sh.calculate_volume(), delta=0.005 * sh.calculate_volume())
+        # GNVR 含圆柱段，圆柱段环向膜应力应精确等于 p·R
+        gnvr = Airship(30, 0.30, 0.40, 32, 40, profile="GNVR 工业组合型（适合大载重系留/运输）")
+        p_kpa = 0.5
+        ms = revolution_membrane_stress(gnvr.radius_at, -gnvr.a1, gnvr.a2, p_kpa)
+        self.assertAlmostEqual(ms["max"], p_kpa * gnvr.b, delta=0.01 * p_kpa * gnvr.b)
+
+    def test_sphere_diaphragm_ballonet_and_airship_dual_ballonet_spec(self):
+        # 球体共壳对称翻折隔膜：2 * V_cap(h_s) == ratio * V，顶高 2*h_s，接缝周长 2*pi*r_s
+        sph = Sphere(10.0, 1.0, 32, 40)
+        spec = sph.diaphragm_ballonet_spec(0.25)
+        self.assertAlmostEqual(spec["volume_m3"], 0.25 * sph.Calculate_volume(), delta=1e-2)
+        self.assertAlmostEqual(spec["crown_height_m"], 2.0 * spec["seam_height_m"], places=5)
+        self.assertAlmostEqual(spec["seam_perimeter_m"], 2.0 * PI * spec["seam_radius_m"], places=5)
+        self.assertGreater(spec["diaphragm_area_m2"], 0.0)
+        self.assertEqual(sph.diaphragm_ballonet_spec(0.0)["volume_m3"], 0.0)
+
+        # 飞艇单囊 vs 前后双囊
+        ship = Airship(30.0, 0.30, 0.35, 32, 40)
+        s_single = ship.ballonet_layout_spec(0.25, layout="single", unit_lift_kg_m3=1.02)
+        s_dual = ship.ballonet_layout_spec(0.25, layout="dual", unit_lift_kg_m3=1.02)
+        self.assertEqual(s_single["trim_moment_knm"], 0.0)
+        self.assertEqual(s_single["area_factor"], 1.0)
+        self.assertGreater(s_dual["trim_moment_knm"], 0.0)
+        self.assertGreater(s_dual["area_factor"], 1.0)
+        self.assertAlmostEqual(s_dual["fore_vol_m3"] + s_dual["aft_vol_m3"], s_dual["volume_m3"], places=5)
+        self.assertGreater(s_dual["diaphragm_area_m2"], s_single["diaphragm_area_m2"])
+
+    def test_sphere_inverted_melon_net_bag_spec(self):
+        # 10 m 球体，默认 24 开片，菱形网格边长 0.8 m，缆绳米重 0.015 kg/m、直径 4 mm
+        sph = Sphere(10.0, 1.0, 24, 40)
+        ns = sph.net_bag_spec(rope_unit_weight_kg_m=0.015, rope_diameter_mm=4.0)
+        self.assertEqual(ns["gores"], 24)
+        self.assertEqual(ns["ring_knots"], 24)
+        self.assertAlmostEqual(ns["mesh_side_m"], 0.8, places=6)
+        self.assertTrue(ns["cover_ok"])
+        self.assertGreater(ns["cover_height_ratio"], 2.0 / 3.0)
+        self.assertGreater(ns["cover_arc_ratio"], 2.0 / 3.0)
+        self.assertGreater(ns["total_length_m"], 200.0)
+        self.assertAlmostEqual(ns["total_weight_kg"], ns["total_length_m"] * 0.015, places=6)
+
+        # 手动指定过小纵向结（如 4 结）应判定包覆不足 2/3
+        short_ns = sph.net_bag_spec(gores=16, mesh_side_m=0.8, axial_knots=4, rope_unit_weight_kg_m=0.015)
+        self.assertEqual(short_ns["ring_knots"], 16)
+        self.assertFalse(short_ns["cover_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

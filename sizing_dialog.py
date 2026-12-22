@@ -34,7 +34,7 @@ class SizingDialog(QDialog):
 
         kind_cn = "球体" if self.is_sphere else "飞艇"
         self.setWindowTitle(f"智能协同选型推荐 — {kind_cn}")
-        self.resize(980, 680)
+        self.resize(1040, 760)
 
         root = QVBoxLayout(self)
         root.setSpacing(10)
@@ -153,12 +153,12 @@ class SizingDialog(QDialog):
         lay.setSpacing(5)
 
         title = QLabel(rec["tag"])
-        title.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {accent}; border: none; background: transparent;")
+        title.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {accent}; border: none; background: transparent; min-height: 0px; max-height: 40px;")
         lay.addWidget(title)
 
         sub = QLabel(rec["subtitle"])
         sub.setWordWrap(True)
-        sub.setStyleSheet("font-size: 11px; color: gray; border: none; background: transparent;")
+        sub.setStyleSheet("font-size: 11px; color: gray; border: none; background: transparent; min-height: 0px; max-height: 60px;")
         lay.addWidget(sub)
 
         if self.is_sphere:
@@ -186,7 +186,7 @@ class SizingDialog(QDialog):
             f"扣缆净浮力：{net_txt} · 漂移/角：{drift_txt}"
         )
         body.setWordWrap(True)
-        body.setStyleSheet("font-size: 11.5px; border: none; background: transparent;")
+        body.setStyleSheet("font-size: 11.5px; line-height: 1.45; border: none; background: transparent; min-height: 0px; max-height: 500px;")
         lay.addWidget(body, 1)
 
         btn = QPushButton("一键应用此方案")

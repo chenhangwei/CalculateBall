@@ -120,6 +120,41 @@ def _render_gif(width, height, frames, draw_fn, duration_ms=240):
 
 
 # ---------------------------------------------------------------- 4 类物理动态图
+def _airship_profile_fn(shape, scale):
+    """返回与选型线型 100% 一致的缩放后艇身半径函数 prof(xx_scaled) 及轮廓采样点列表 [(xx, rr), ...]。"""
+    a1_raw = max(float(shape.get("a1", 9.0)), 1e-6)
+    a2_raw = max(float(shape.get("a2", 18.0)), 1e-6)
+    b_raw = max(float(shape.get("b", 4.0)), 1e-6)
+    hull_pts = shape.get("hull_pts")
+    if not hull_pts or len(hull_pts) < 2:
+        from Airship import Airship
+        length = a1_raw + a2_raw
+        prof_name = shape.get("hull_profile", shape.get("profile", "两段半椭球（通用·系留/飞行）"))
+        ship = Airship(length, (2.0 * b_raw) / length, a1_raw / length, 16, 0.04, profile=prof_name)
+        hull_pts = ship.profile_points(121)
+    scaled_pts = [(float(x) * scale, float(r) * scale) for x, r in hull_pts]
+    xs = [pt[0] for pt in scaled_pts]
+    rs = [pt[1] for pt in scaled_pts]
+
+    def prof(xx):
+        if xx <= xs[0] or xx >= xs[-1]:
+            return 0.0
+        # 二分查找线性插值
+        lo, hi = 0, len(xs) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if xs[mid] <= xx:
+                lo = mid
+            else:
+                hi = mid
+        x1, x2 = xs[lo], xs[hi]
+        if x2 <= x1:
+            return rs[lo]
+        return rs[lo] + (rs[hi] - rs[lo]) * (xx - x1) / (x2 - x1)
+
+    return prof, scaled_pts
+
+
 def make_flow_aero_gif(ctx, width=780, height=450, frames=30):
     """动态图 1：流体绕流流线、尾流涡旋与气动力矢量脉动。"""
     is_sphere = ctx["kind"] == "Sphere"
@@ -134,6 +169,14 @@ def make_flow_aero_gif(ctx, width=780, height=450, frames=30):
     q_pa = work["wind"]["pressure_target_kpa"] * 1000.0
     fd_kgf = kgf(work["body_drag"]) or 0.0
     fl_kgf = kgf(work["aero_lift"]) or 0.0
+    aoa_deg = 0.0
+    if not is_sphere:
+        aoa_raw = work.get("trim_aoa_deg")
+        if aoa_raw is None:
+            aoa_raw = (ctx["geometry"].get("tail_panel") or {}).get("aoa", 0.0)
+        aoa_deg = float(aoa_raw or 0.0)
+    show_aoa = (not is_sphere) and (abs(aoa_deg) > 0.05 or fl_kgf > 0.1)
+    vis_aoa_deg = math.copysign(min(max(abs(aoa_deg), 5.0), 18.0), aoa_deg if abs(aoa_deg) > 0.05 else 1.0) if show_aoa else 0.0
 
     def draw(p, w, h, phase):
         # 渐变背景（流场风洞感）
@@ -145,10 +188,11 @@ def make_flow_aero_gif(ctx, width=780, height=450, frames=30):
 
         # 顶部信息栏（左右分栏留足间距，避免重叠）
         p.fillRect(QRectF(0, 0, w, 34), _qc("#0d1f3c"))
-        _qtext(p, 14, 17, f"流体绕流与气动载荷仿真  |  V = {speed:.1f} m/s   q = {q_pa:.0f} Pa   CD = {cd:.3f}",
-               "#ffffff", "l", True, 9.5)
+        aoa_hdr = f"   α = {aoa_deg:.1f}°" if show_aoa else ""
+        _qtext(p, 14, 17, f"流体绕流与气动载荷仿真  |  V = {speed:.1f} m/s   q = {q_pa:.0f} Pa   CD = {cd:.3f}{aoa_hdr}",
+               "#ffffff", "l", True, 9.2)
         short_regime = regime.split("（", 1)[0] if "（" in regime else regime
-        _qtext(p, w - 14, 17, f"Re = {re:.2e}（{short_regime}）", "#4fc3f7", "r", True, 9.0)
+        _qtext(p, w - 14, 17, f"Re = {re:.2e}（{short_regime}）", "#4fc3f7", "r", True, 8.8)
 
         cx, cy = w * 0.46, h * 0.54
         if is_sphere:
@@ -221,36 +265,67 @@ def make_flow_aero_gif(ctx, width=780, height=450, frames=30):
             p.setPen(QPen(_qc("#0d1f3c"), 2.2))
             p.drawPath(body)
         else:
-            samples = [(-a1 + (a1 + a2) * i / 100) for i in range(101)]
+            p.save()
+            p.translate(cx, cy)
+            if show_aoa:
+                # Qt 坐标系 y 向下：机头在 -x 侧，顺时针旋转 (+vis_aoa_deg) 使机头抬头呈正迎角
+                p.rotate(vis_aoa_deg)
+            hull_pts = shape.get("hull_pts")
+            if hull_pts and len(hull_pts) >= 2:
+                scaled_pts = [(xx * scale, rr * scale) for xx, rr in hull_pts]
+            else:
+                from Airship import Airship
+                prof_name = shape.get("hull_profile", shape.get("profile", "两段半椭球（通用·系留/飞行）"))
+                sh_l = shape["a1"] + shape["a2"]
+                sh_obj = Airship(sh_l, (2.0 * shape["b"]) / max(sh_l, 1e-9), shape["a1"] / max(sh_l, 1e-9), 16, 0.04, profile=prof_name)
+                scaled_pts = [(xx * scale, rr * scale) for xx, rr in sh_obj.profile_points(121)]
             hull = QPainterPath()
-            hull.moveTo(cx + samples[0], cy)
-            for xx in samples:
-                aa = a1 if xx < 0 else a2
-                yy = b * math.sqrt(max(1 - (xx / aa) ** 2, 0.0))
-                hull.lineTo(cx + xx, cy - yy)
-            for xx in reversed(samples):
-                aa = a1 if xx < 0 else a2
-                yy = b * math.sqrt(max(1 - (xx / aa) ** 2, 0.0))
-                hull.lineTo(cx + xx, cy + yy)
+            hull.moveTo(scaled_pts[0][0], 0.0)
+            for xx, yy in scaled_pts:
+                hull.lineTo(xx, -yy)
+            for xx, yy in reversed(scaled_pts):
+                hull.lineTo(xx, yy)
             hull.closeSubpath()
             # 尾翼
             fin_h = b * 0.95
             for sign in (-1, 1):
                 fin = QPolygonF([
-                    QPointF(cx + a2 * 0.52, cy + sign * b * 0.65),
-                    QPointF(cx + a2 * 0.68, cy + sign * (b * 0.65 + fin_h)),
-                    QPointF(cx + a2 * 0.90, cy + sign * (b * 0.65 + fin_h)),
-                    QPointF(cx + a2 * 0.94, cy + sign * b * 0.28),
+                    QPointF(a2 * 0.52, sign * b * 0.65),
+                    QPointF(a2 * 0.68, sign * (b * 0.65 + fin_h)),
+                    QPointF(a2 * 0.90, sign * (b * 0.65 + fin_h)),
+                    QPointF(a2 * 0.94, sign * b * 0.28),
                 ])
                 p.setBrush(_qc("#ffb74d", 220))
                 p.setPen(QPen(_qc("#0d1f3c"), 1.6))
                 p.drawPolygon(fin)
-            bg_grad = QLinearGradient(cx - a1, cy - b, cx + a2, cy + b)
+            bg_grad = QLinearGradient(-a1, -b, a2, b)
             bg_grad.setColorAt(0.0, QColor("#b2dfdb"))
             bg_grad.setColorAt(1.0, QColor("#4db6ac"))
             p.setBrush(bg_grad)
             p.setPen(QPen(_qc("#0d1f3c"), 2.2))
             p.drawPath(hull)
+            # 艇体纵轴虚线（迎角参考线）
+            if show_aoa:
+                p.setPen(QPen(_qc("#ef6c00", 220), 1.8, Qt.DashLine))
+                p.drawLine(QPointF(-a1 - 72, 0.0), QPointF(a2 + 24, 0.0))
+            p.restore()
+
+            # 水平来流参考线 + 迎角 α 圆弧标注
+            if show_aoa:
+                p.setPen(QPen(_qc("#0277bd", 200), 1.6, Qt.DashLine))
+                p.drawLine(QPointF(max(cx - a1 - 95, 22), cy), QPointF(cx + a2 + 12, cy))
+                _qarrow(p, max(cx - a1 - 95, 24), cy, max(cx - a1 - 50, 66), cy, "#0277bd", 2.2, 7)
+                _qtext(p, max(cx - a1 - 92, 24), cy + 16, f"水平来流 V∞", "#0277bd", "l", True, 8.6)
+                r_arc = a1 + 42.0
+                arc_rect = QRectF(cx - r_arc, cy - r_arc, 2 * r_arc, 2 * r_arc)
+                p.setPen(QPen(_qc("#ef6c00"), 2.2))
+                p.setBrush(Qt.NoBrush)
+                # Qt drawArc 角度：180° 为 -x 水平向左，顺时针向上为负跨度 (-vis_aoa_deg)
+                p.drawArc(arc_rect, int(180 * 16), int(-vis_aoa_deg * 16))
+                mid_rad = math.radians(vis_aoa_deg * 0.5)
+                lbl_x = cx - (r_arc + 10) * math.cos(mid_rad)
+                lbl_y = cy - (r_arc + 10) * math.sin(mid_rad) - 10
+                _qtext(p, max(lbl_x, 22), lbl_y, f"迎角 α = {aoa_deg:.1f}°", "#e65100", "r" if lbl_x > 140 else "l", True, 9.6)
 
         # 脉动气动力矢量
         pulse = 1.0 + 0.12 * math.sin(2 * math.pi * phase)
@@ -259,13 +334,16 @@ def make_flow_aero_gif(ctx, width=780, height=450, frames=30):
         _qtext(p, drag_start_x + 8, cy - 16, f"风阻 FD = {fd_kgf:.1f} kgf", "#c62828", "l", True, 10.5)
 
         if fl_kgf > 0.1:
-            lift_start_y = cy - (ry if is_sphere else b) - 6
+            lift_start_y = cy - (ry if is_sphere else b) - 10
             _qarrow(p, cx, lift_start_y, cx, lift_start_y - 52 * pulse, "#2e7d32", 3.0, 9)
-            _qtext(p, cx + 8, lift_start_y - 36, f"气动升力 FL = {fl_kgf:.1f} kgf", "#2e7d32", "l", True, 10.0)
+            _qtext(p, cx + 8, lift_start_y - 36, f"气动升力 FL = {fl_kgf:.1f} kgf（迎角 α 产生）", "#2e7d32", "l", True, 9.6)
 
         # 底部图例
-        _qtext(p, 16, h - 16, "● 蓝/青粒子：高速绕流流线", "#00838f", "l", True, 9.0)
-        _qtext(p, w - 16, h - 16, "■ 红色箭头：气动阻力脉动（工作风）", "#c62828", "r", True, 9.0)
+        _qtext(p, 16, h - 16,
+               "● 蓝/青粒子：绕流流线" + ("   -- 橙虚线：艇体纵轴（迎角 α）" if show_aoa else ""),
+               "#00838f", "l", True, 8.8)
+        _qtext(p, w - 16, h - 16, "■ 红：风阻 FD   ■ 绿：气动升力 FL" if fl_kgf > 0.1 else "■ 红色箭头：气动阻力脉动（工作风）",
+               "#c62828", "r", True, 8.8)
 
     return _render_gif(width, height, frames, draw)
 
@@ -490,8 +568,8 @@ def make_tether_motion_gif(ctx, width=780, height=450, frames=30):
     return _render_gif(width, height, frames, draw)
 
 
-def make_gas_breathing_gif(ctx, width=780, height=450, frames=30):
-    """动态图 4：囊体热胀冷缩与副气囊呼吸循环（弧形副气囊隔层）。"""
+def make_gas_breathing_gif(ctx, width=780, height=450, frames=40):
+    """动态图 4：囊体热胀冷缩与副气囊呼吸循环（双段节拍：稳态驻留对齐 + 过渡呼吸演示）。"""
     states = ctx["res"]["gas"].get("volume_states") or []
     vol = max(ctx["geometry"]["volume"], 1.0)
     aux_cap = max(ctx["res"]["gas"].get("aux_volume", 0.0), 0.0)
@@ -499,26 +577,41 @@ def make_gas_breathing_gif(ctx, width=780, height=450, frames=30):
     shape = ctx["geometry"]["shape"]
     if not states:
         states = [{"label": "工作状态", "helium": vol * 0.8, "air": vol * 0.2, "fill": 0.8}]
+    # 每个工况分配固定 8 帧（5 帧稳态驻留 + 3 帧平滑呼吸过渡），确保节拍清晰且每项均精确对齐
+    frames_per_state = 8
+    total_frames = max(frames_per_state * len(states), 16)
 
     def draw(p, w, h, phase):
         p.fillRect(QRectF(0, 0, w, h), _qc("#f8fbff"))
         p.fillRect(QRectF(0, 0, w, 34), _qc("#0d1f3c"))
 
-        # 在各工况间平滑循环插值
+        # 双段节拍：t ∈ [0, 0.55) 稳态驻留（左右数值 100% 精确一致）；t ∈ [0.55, 1.0) 呼吸过渡至下一工况
         pos = phase * len(states)
         i0 = int(pos) % len(states)
         i1 = (i0 + 1) % len(states)
         t = pos - int(pos)
         s0, s1 = states[i0], states[i1]
-        he_v = s0["helium"] * (1 - t) + s1["helium"] * t
-        air_v = s0["air"] * (1 - t) + s1["air"] * t
-        fill = s0["fill"] * (1 - t) + s1["fill"] * t
+        hold_frac = 0.55
+        in_transition = (len(states) > 1) and (t >= hold_frac)
+        if in_transition:
+            u_raw = (t - hold_frac) / (1.0 - hold_frac)
+            u = u_raw * u_raw * (3.0 - 2.0 * u_raw)  # smoothstep
+        else:
+            u = 0.0
+
+        he_v = s0["helium"] * (1.0 - u) + s1["helium"] * u
+        air_v = s0["air"] * (1.0 - u) + s1["air"] * u
+        fill = s0["fill"] * (1.0 - u) + s1["fill"] * u
         air_ratio = min(max(air_v / vol, 0.0), 0.80)
         delta_air = s1["air"] - s0["air"]
 
-        _qtext(p, 14, 17, f"囊体热胀冷缩与副气囊呼吸循环  |  当前工况：{s0['label']}", "#ffffff", "l", True, 9.5)
+        if in_transition:
+            hdr_state = f"过渡中：{s0['label']} → {s1['label']}"
+        else:
+            hdr_state = f"当前工况：{s0['label']}"
+        _qtext(p, 14, 17, f"囊体热胀冷缩与副气囊呼吸循环  |  {hdr_state}", "#ffffff", "l", True, 9.2)
 
-        # 绘制剖面（球体为椭圆，飞艇为双半椭球流线型+尾翼）
+        # 绘制剖面（球体为椭圆，飞艇严格采用选型线型 hull_pts / Airship.radius_at + 尾翼）
         if is_sphere:
             cx, cy = w * 0.38, h * 0.54
             rx, ry = 125.0, 115.0
@@ -553,21 +646,17 @@ def make_gas_breathing_gif(ctx, width=780, height=450, frames=30):
             scale = min(400.0 / (a1_raw + a2_raw), 100.0 / b_raw)
             a1, a2, b = a1_raw * scale, a2_raw * scale, b_raw * scale
             cx, cy = w * 0.36 - (a2 - a1) * 0.28, h * 0.53
+            prof, scaled_pts = _airship_profile_fn(shape, scale)
 
-            def prof(xx):
-                aa = a1 if xx < 0 else a2
-                return b * math.sqrt(max(1.0 - (xx / aa) ** 2, 0.0))
-
-            samples = [(-a1 + (a1 + a2) * i / 100) for i in range(101)]
             body = QPainterPath()
-            body.moveTo(cx + samples[0], cy)
-            for xx in samples:
-                body.lineTo(cx + xx, cy - prof(xx))
-            for xx in reversed(samples):
-                body.lineTo(cx + xx, cy + prof(xx))
+            body.moveTo(cx + scaled_pts[0][0], cy)
+            for xx, rr in scaled_pts:
+                body.lineTo(cx + xx, cy - rr)
+            for xx, rr in reversed(scaled_pts):
+                body.lineTo(cx + xx, cy + rr)
             body.closeSubpath()
 
-            # 尾翼
+            # 尾翼（贴合真实艇身线型）
             fin_h = b * 0.85
             for sign in (-1, 1):
                 fin = QPolygonF([
@@ -584,27 +673,29 @@ def make_gas_breathing_gif(ctx, width=780, height=450, frames=30):
             p.setClipPath(body)
             p.fillRect(QRectF(cx - a1 - 10, cy - b - 10, a1 + a2 + 20, 2 * b + 20), _qc("#80cbc4", 185))
             air_h = 2 * b * (air_ratio ** 0.68)
-            x_left, x_right = -0.48 * a1, 0.58 * a2
+            is_dual = ("双" in str(shape.get("ballonet_layout", ""))) or (shape.get("ballonet_layout") == "dual")
+            lobes = [(-0.56 * a1, -0.04 * a1), (0.06 * a2, 0.62 * a2)] if is_dual else [(-0.48 * a1, 0.58 * a2)]
             crown_y = max(cy + b - air_h * 1.15, cy - b * 0.55)
-            arch = QPainterPath()
-            arch.moveTo(cx + x_left, cy + prof(x_left))
-            n_arc = 40
-            for i in range(1, n_arc + 1):
-                u = i / n_arc
-                xx = x_left + (x_right - x_left) * u
-                bot_y = cy + prof(xx)
-                dome = math.sin(math.pi * u) ** 0.85
-                yy = bot_y - (bot_y - crown_y) * dome
-                yy = max(yy, cy - prof(xx) * 0.88)
-                arch.lineTo(cx + xx, yy)
-            arch_fill = QPainterPath(arch)
-            arch_fill.lineTo(cx + x_right, cy + b * 1.2)
-            arch_fill.lineTo(cx + x_left, cy + b * 1.2)
-            arch_fill.closeSubpath()
-            p.fillPath(arch_fill, _qc("#4fc3f7", 210))
-            p.setPen(QPen(_qc("#0d1f3c", 180), 2.0, Qt.DashLine))
-            p.setBrush(Qt.NoBrush)
-            p.drawPath(arch)
+            for x_left, x_right in lobes:
+                arch = QPainterPath()
+                arch.moveTo(cx + x_left, cy + prof(x_left))
+                n_arc = 40
+                for i in range(1, n_arc + 1):
+                    uu = i / n_arc
+                    xx = x_left + (x_right - x_left) * uu
+                    bot_y = cy + prof(xx)
+                    dome = math.sin(math.pi * uu) ** 0.85
+                    yy = bot_y - (bot_y - crown_y) * dome
+                    yy = max(yy, cy - prof(xx) * 0.88)
+                    arch.lineTo(cx + xx, yy)
+                arch_fill = QPainterPath(arch)
+                arch_fill.lineTo(cx + x_right, cy + b * 1.2)
+                arch_fill.lineTo(cx + x_left, cy + b * 1.2)
+                arch_fill.closeSubpath()
+                p.fillPath(arch_fill, _qc("#4fc3f7", 210))
+                p.setPen(QPen(_qc("#0d1f3c", 180), 2.0, Qt.DashLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(arch)
             p.restore()
             p.setPen(QPen(_qc("#0d1f3c"), 2.4))
             p.setBrush(Qt.NoBrush)
@@ -616,30 +707,47 @@ def make_gas_breathing_gif(ctx, width=780, height=450, frames=30):
         if air_h > 22:
             _qtext(p, cx, bottom_y - air_h * 0.45, f"副气囊空气 {air_v:.1f} m³", "#01579b", "c", True, 9.5)
 
-        # 风机进气/排气动画箭头
-        if abs(delta_air) > 0.2:
+        # 仅在过渡期显示风机补气 / 超压排气箭头；稳态驻留期显示稳态保压标识，与右侧监测严格同步
+        if in_transition and abs(delta_air) > 0.2:
             if delta_air > 0:
                 _qarrow(p, cx, bottom_y + 34, cx, bottom_y + 4, "#1976d2", 3.0, 9)
-                _qtext(p, cx + 12, bottom_y + 20, "风机补气", "#1976d2", "l", True, 9.5)
+                _qtext(p, cx + 12, bottom_y + 20, "风机补气（降温/收缩）", "#1976d2", "l", True, 9.2)
             else:
                 _qarrow(p, cx, bottom_y + 4, cx, bottom_y + 34, "#ef6c00", 3.0, 9)
-                _qtext(p, cx + 12, bottom_y + 20, "超压排气", "#ef6c00", "l", True, 9.5)
+                _qtext(p, cx + 12, bottom_y + 20, "超压排气（升温/膨胀）", "#ef6c00", "l", True, 9.2)
+        else:
+            _qtext(p, cx, bottom_y + 20, "● 稳态保压（与右侧高亮工况实时一致）", "#2e7d32", "c", True, 8.8)
 
-        # 右侧工况进度条与指示卡
+        # 右侧工况进度条与指示卡（稳态高亮 i0，过渡期用蓝虚线标示 i0→i1 切换）
         px = w * 0.72
         _qtext(p, px, 72, "工况循环监测", "#0d1f3c", "l", True, 11.0)
         for idx, st in enumerate(states):
             yy = 104 + idx * 46
-            active = idx == i0
-            p.fillRect(QRectF(px, yy, 195, 36), _qc("#e3f2fd" if active else "#ffffff"))
-            p.setPen(QPen(_qc("#1976d2" if active else "#cbd5e1"), 1.6 if active else 1.0))
+            is_cur = (idx == i0) and (not in_transition)
+            is_from = (idx == i0) and in_transition
+            is_to = (idx == i1) and in_transition
+            if is_cur:
+                bg_c, bd_c, bd_w = "#e3f2fd", "#1976d2", 1.8
+                lbl_c, sub_c = "#0d1f3c", "#1976d2"
+            elif is_to:
+                bg_c, bd_c, bd_w = "#fff3e0", "#ef6c00", 1.6
+                lbl_c, sub_c = "#e65100", "#ef6c00"
+            elif is_from:
+                bg_c, bd_c, bd_w = "#f1f5f9", "#90caf9", 1.2
+                lbl_c, sub_c = "#334155", "#64748b"
+            else:
+                bg_c, bd_c, bd_w = "#ffffff", "#cbd5e1", 1.0
+                lbl_c, sub_c = "#64748b", "#94a3b8"
+            p.fillRect(QRectF(px, yy, 195, 36), _qc(bg_c))
+            p.setPen(QPen(_qc(bd_c), bd_w))
             p.drawRect(QRectF(px, yy, 195, 36))
-            _qtext(p, px + 10, yy + 12, st["label"], "#0d1f3c" if active else "#64748b", "l", active, 9.0)
-            _qtext(p, px + 10, yy + 27, f"充盈 {st['fill']:.2f} | 空气 {st['air']:.1f} m³", "#1976d2" if active else "#94a3b8", "l", False, 8.0)
+            prefix_tag = "→ " if is_to else ("● " if is_cur else "")
+            _qtext(p, px + 8, yy + 12, f"{prefix_tag}{st['label']}", lbl_c, "l", is_cur or is_to, 8.8)
+            _qtext(p, px + 8, yy + 27, f"充盈 {st['fill']:.2f} | 空气 {st['air']:.1f} m³", sub_c, "l", False, 8.0)
 
         _qtext(p, px, h - 40, f"副气囊额定容积：{aux_cap:.1f} m³", "#0d1f3c", "l", True, 9.5)
 
-    return _render_gif(width, height, frames, draw, duration_ms=320)
+    return _render_gif(width, height, total_frames, draw, duration_ms=340)
 
 
 def make_mooring_dynamics_gif(ctx, width=780, height=450, frames=30):
@@ -740,9 +848,10 @@ def make_mooring_dynamics_gif(ctx, width=780, height=450, frames=30):
             _qarrow(p, px - pr - 34 + 6 * pulse, py, px - pr - 6 + 6 * pulse, py, "#00acc1", 2.6, 8)
             _qtext(p, px, h - 22, "红线：最不利主绳  |  橙线：迎风张紧  |  灰虚：背风松弛", "#475569", "c", True, 8.4)
         else:
+            v_hold = max(net_lift, 0.0) + aero_lift
             _qtext(p, 14, 17,
-                   f"飞艇头锥迎风锚泊动态仿真  |  V = {speed:.1f} m/s · 头锥合力 {main_t:.0f} kgf",
-                   "#ffffff", "l", True, 9.5)
+                   f"飞艇头锥迎风锚泊动态仿真  |  V = {speed:.1f} m/s · 头锥风载 {main_t:.0f} kgf · 锚泊绳抵消 {v_hold:.0f} kgf",
+                   "#ffffff", "l", True, 9.2)
             ground_y = h - 56
             p.fillRect(QRectF(18, ground_y, w - 36, 7), _qc("#8d6e63"))
             mx, my = 155.0, ground_y
@@ -754,21 +863,22 @@ def make_mooring_dynamics_gif(ctx, width=780, height=450, frames=30):
             for i, fy in enumerate((my - 210, my - 145, my - 80)):
                 shift = 12 * ((phase + i * 0.25) % 1.0)
                 _qarrow(p, 24 + shift, fy, 88 + shift, fy, "#00acc1", 2.4, 8, 210)
-            # 艇体随阵风微俯仰
+            # 艇体随阵风微俯仰（严格采用选型线型 hull_pts / Airship.radius_at）
+            shape = ctx["geometry"]["shape"]
+            a1_raw = max(float(shape.get("a1", 9.0)), 1.0)
+            a2_raw = max(float(shape.get("a2", 18.0)), 1.0)
+            b_raw = max(float(shape.get("b", 4.0)), 0.5)
+            scale = min(335.0 / (a1_raw + a2_raw), 62.0 / b_raw)
+            a1, a2, b = a1_raw * scale, a2_raw * scale, b_raw * scale
             nx, ny = mx + 6, my - 135
-            cx, cy = nx + 185, ny - 10 - 6 * sway
-            a1, a2, b = 125.0, 210.0, 56.0
+            cx, cy = nx + a1 + 48, ny - 10 - 6 * sway
+            _, scaled_pts = _airship_profile_fn(shape, scale)
             hull = QPainterPath()
-            samples = [(-a1 + (a1 + a2) * i / 80) for i in range(81)]
-            hull.moveTo(cx + samples[0], cy)
-            for xx in samples:
-                aa = a1 if xx < 0 else a2
-                yy = b * math.sqrt(max(1.0 - (xx / aa) ** 2, 0.0))
-                hull.lineTo(cx + xx, cy - yy)
-            for xx in reversed(samples):
-                aa = a1 if xx < 0 else a2
-                yy = b * math.sqrt(max(1.0 - (xx / aa) ** 2, 0.0))
-                hull.lineTo(cx + xx, cy + yy)
+            hull.moveTo(cx + scaled_pts[0][0], cy)
+            for xx, rr in scaled_pts:
+                hull.lineTo(cx + xx, cy - rr)
+            for xx, rr in reversed(scaled_pts):
+                hull.lineTo(cx + xx, cy + rr)
             hull.closeSubpath()
             bg = QLinearGradient(cx - a1, cy - b, cx + a2, cy + b)
             bg.setColorAt(0.0, QColor("#b2dfdb"))
@@ -776,17 +886,26 @@ def make_mooring_dynamics_gif(ctx, width=780, height=450, frames=30):
             p.setBrush(bg)
             p.setPen(QPen(_qc("#0d1f3c"), 2.2))
             p.drawPath(hull)
-            # 头锥拉绳（红脉动）
+            # 腹下锚泊绳（抵消向上净浮力 + 气动升力）
+            p.setPen(QPen(_qc("#1565c0", 225), 2.5))
+            p.drawLine(QPointF(cx - 26, cy + b - 2), QPointF(cx - 46, ground_y))
+            p.drawLine(QPointF(cx + 26, cy + b - 2), QPointF(cx + 46, ground_y))
+            p.setBrush(_qc("#1565c0"))
+            p.drawEllipse(QPointF(cx - 46, ground_y), 3.6, 3.6)
+            p.drawEllipse(QPointF(cx + 46, ground_y), 3.6, 3.6)
+            _qarrow(p, cx, cy + b + 2, cx, ground_y - 10, "#1565c0", 2.8, 8)
+            _qtext(p, cx + 52, ground_y - 14, f"锚泊绳抵消向上力 {v_hold:.0f} kgf", "#1565c0", "l", True, 8.9)
+            # 头锥拉绳（红脉动，仅承受水平风阻）
             p.setPen(QPen(_qc("#c62828", int(185 + 70 * pulse)), 3.2 + 0.8 * pulse))
             p.drawLine(QPointF(nx, ny), QPointF(cx - a1 + 4, cy))
             # 矢量箭头
             _qarrow(p, cx, cy - b, cx, cy - b - 50, "#2e7d32", 2.8, 8)
-            _qtext(p, cx + 8, cy - b - 38, f"净浮力+升力 {net_lift + aero_lift:.0f} kgf", "#2e7d32", "l", True, 9.2)
+            _qtext(p, cx + 8, cy - b - 38, f"净浮力+升力 {v_hold:.0f} kgf", "#2e7d32", "l", True, 9.2)
             _qarrow(p, cx + a2 + 6, cy, cx + a2 + 68 * (0.9 + 0.2 * pulse), cy, "#c62828", 3.0, 9)
             _qtext(p, cx + a2 + 8, cy - 18, f"风阻 {drag:.0f} kgf", "#c62828", "l", True, 9.2)
-            _qarrow(p, cx - a1, cy, cx - a1 - 68 * (0.9 + 0.2 * pulse), cy + 16, "#ef6c00", 3.0, 9)
-            _qtext(p, nx + 10, ny - 26, f"头锥合力 {main_t:.0f} kgf", "#ef6c00", "l", True, 9.5)
-            _qtext(p, w / 2, h - 18, "风向变化时飞艇绕锚泊塔自动风标随动，载荷集中经头锥拉绳传至锚泊塔", "#475569", "c", True, 8.8)
+            _qarrow(p, cx - a1, cy, cx - a1 - 68 * (0.9 + 0.2 * pulse), cy, "#ef6c00", 3.0, 9)
+            _qtext(p, nx + 6, ny - 26, f"头锥风载 {main_t:.0f} kgf", "#ef6c00", "l", True, 9.4)
+            _qtext(p, w / 2, h - 18, "头锥仅承受水平风阻并随风标迎风，向上净浮力与气动升力由腹下锚泊绳向下拉住抵消", "#475569", "c", True, 8.7)
 
     return _render_gif(width, height, frames, draw, duration_ms=260)
 
@@ -1167,8 +1286,8 @@ class PptReport:
         # 底部项目元数据卡片
         meta = [
             ("项目名称", self.info.get("project") or self.title),
-            ("报告编号", self.info.get("number") or "—"),
-            ("版本", self.info.get("version") or "V1.0"),
+            ("项目描述", (self.info.get("description") or "—").replace("\n", " ")[:48]),
+            ("报告编号 / 版本", f"{self.info.get('number') or '—'} / {self.info.get('version') or 'V1.0'}"),
             ("编制单位", self.info.get("organization") or "—"),
             ("编制 / 审核", f"{self.info.get('author') or '—'} / {self.info.get('reviewer') or '—'}"),
             ("编制日期", self.date.strftime("%Y-%m-%d")),
@@ -1290,22 +1409,30 @@ class PptReport:
         regime = getattr(d_res, "regime", "湍流") if d_res else "湍流"
         fd_kgf = kgf(self.work["body_drag"]) or 0.0
         fl_kgf = kgf(self.work["aero_lift"]) or 0.0
+        aoa_deg = 0.0
+        if not self.is_sphere:
+            aoa_raw = self.work.get("trim_aoa_deg")
+            if aoa_raw is None:
+                aoa_raw = (self.geo.get("tail_panel") or {}).get("aoa", 0.0)
+            aoa_deg = float(aoa_raw or 0.0)
         _gif_caption_box(
             slide, Inches(0.70), Inches(5.64), Inches(7.25), Inches(1.14),
             [
                 f"蓝/青流动粒子表征绕流速度场（囊体肩部加速偏转、背风侧尾流微幅涡动），当前 Re = {re_val:.2e}（{regime.split('（', 1)[0]}）。",
                 f"红色脉动矢量表示工作风阻力 FD = {fd_kgf:.1f} kgf（CD = {cd_used:.3f}）"
-                + (f"，绿色矢量表示气动升力 FL = {fl_kgf:.1f} kgf。" if fl_kgf > 0.1 else "，纯迎风球体无气动升力。"),
-                "放映模式下流线粒子与气动力矢量自动循环演示，直观反映风压脉动对囊体载荷的动态作用。",
+                + (f"；绿色矢量表示飞艇在正迎角 α = {aoa_deg:.1f}°（橙虚线纵轴相对水平来流抬头）下产生的气动升力 FL = {fl_kgf:.1f} kgf。"
+                   if fl_kgf > 0.1 else "，纯迎风球体无气动升力。"),
+                "正迎角下艇身与尾翼使水平来流向下偏转，反作用力形成向上的气动升力 FL，与风阻 FD 一并计入系留缆绳校核。",
             ],
         )
         _card(slide, Inches(8.30), Inches(1.02), Inches(4.48), Inches(1.85), "气动特征参数", BLUE)
-        _textbox(slide, Inches(8.45), Inches(1.45), Inches(2.0), Inches(0.50), f"CD = {cd_used:.3f}", size=20, bold=True, color=BLUE)
-        _textbox(slide, Inches(10.55), Inches(1.45), Inches(2.1), Inches(0.50), f"Re = {re_val:.1e}", size=15, bold=True, color=TEAL)
-        _textbox(slide, Inches(8.45), Inches(2.05), Inches(4.15), Inches(0.65),
-                 f"阻力面积 ΣCD·S = {self.inp.drag_area:.2f} m²\n"
-                 f"工作风风阻 {n(kgf(self.work['body_drag']), 1)} kgf  |  升力 {n(kgf(self.work['aero_lift']), 1)} kgf",
-                 size=10, color=TEXT_DARK)
+        _textbox(slide, Inches(8.45), Inches(1.42), Inches(2.0), Inches(0.46), f"CD = {cd_used:.3f}", size=19, bold=True, color=BLUE)
+        _textbox(slide, Inches(10.50), Inches(1.42), Inches(2.1), Inches(0.46), f"Re = {re_val:.1e}", size=14.5, bold=True, color=TEAL)
+        aoa_line = f"  |  配平迎角 α = {aoa_deg:.1f}°" if (not self.is_sphere and (abs(aoa_deg) > 0.05 or fl_kgf > 0.1)) else ""
+        _textbox(slide, Inches(8.45), Inches(1.96), Inches(4.18), Inches(0.76),
+                 f"阻力面积 ΣCD·S = {self.inp.drag_area:.2f} m²{aoa_line}\n"
+                 f"工作风风阻 {n(kgf(self.work['body_drag']), 1)} kgf  |  气动升力 {n(kgf(self.work['aero_lift']), 1)} kgf",
+                 size=9.5, color=TEXT_DARK)
 
         # 右下：阻力系数构成表（完整展示依据说明，不截断）
         y_rb = _card(slide, Inches(8.30), Inches(3.05), Inches(4.48), Inches(3.87), "风阻系数构成明细", SLATE_DARK)
@@ -1486,10 +1613,11 @@ class PptReport:
                 f"各级锚泊支绳按连续穿环 V 形分支（不均系数 K = {self.inp.load_nonuniformity:g}）与有效破断折减校核，详见右侧分级表。",
             ]
         else:
+            v_hold = moor.get("vertical_tie_down", max(moor["net_lift"], 0.0) + moor["aero_lift"])
             notes = [
-                f"动图演示飞艇绕锚泊塔自动风标迎风时，满充净浮力、气动升力与峰值风阻（{n(kgf(moor['drag']), 0)} kgf）在头锥处合成总拉力（{n(kgf(moor['main_tension']), 0)} kgf）的动态脉动。",
-                "红/橙矢量分别表示峰值风阻与头锥合力，风向变化时艇体随风标转动使迎风投影保持最小。",
-                "右侧给出头锥拉绳与头锥拉点单根/单点载荷及安全系数校核结果。",
+                f"动图演示飞艇绕锚泊塔风标迎风时的力系解耦：旋转头锥仅承受水平峰值风阻（{n(kgf(moor['main_tension']), 0)} kgf）。",
+                f"向上的满充净浮力与气动升力合力（{n(kgf(v_hold), 0)} kgf）由腹下锚泊绳向下拉住抵消，不叠加至头锥。",
+                "右侧给出头锥拉绳与头锥拉点单根/单点风载及安全系数校核结果。",
             ]
         _gif_caption_box(slide, Inches(0.70), Inches(5.64), Inches(7.05), Inches(1.14), notes)
 
