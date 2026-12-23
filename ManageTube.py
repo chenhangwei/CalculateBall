@@ -2,11 +2,13 @@ import sqlite3
 from Tube import Tube
 from TableModel import TableModel
 from resource_path import get_resource_path
+import material_db
 
 class ManageTube:
     
     def __init__(self):
-        self.conn=sqlite3.connect(get_resource_path('Tube.db'))
+        self.path=get_resource_path('Tube.db')
+        self.conn=sqlite3.connect(self.path)
         self.cursor=self.conn.cursor()    
     def createTubeTable(self,tubeListName):
         create='''
@@ -20,6 +22,7 @@ class ManageTube:
         print(create)
         self.cursor.execute(create)
         self.conn.commit()
+        material_db.migrate(self.conn, self.path)
     #插入数据
     def insertTube(self,tubeListName,tube:Tube):
         data=(tube.material,tube.diameter,tube.thickness,tube.unitWeight) 
@@ -46,13 +49,14 @@ class ManageTube:
         self.cursor.execute(query)
         values=self.cursor.fetchall()
         data=[list(row) for row in values]
-        tableModel=TableModel(data,headers)
+        tableModel=TableModel(data,list(headers)+material_db.PROVENANCE_HEADERS)
         return tableModel
     #更新数据
-    def  updateTube(self,tubeListName,tube:Tube):
-      data=(tube.unitWeight,tube.material,tube.diameter,tube.thickness)
-      update='''UPDATE {} SET unitWeight=??  WHERE material=? AND diameter=? AND thickness=?'''.format(tubeListName)
-      self.cursor.execute(update,data)
+    def  updateTube(self,tubeListName,tube:Tube,row_id=None):
+      key=('id=?',(row_id,)) if row_id is not None else (
+          'material=? AND diameter=? AND thickness=?',(tube.material,tube.diameter,tube.thickness))
+      update='''UPDATE {} SET unitWeight=?  WHERE {}'''.format(tubeListName,key[0])
+      self.cursor.execute(update,(tube.unitWeight,)+key[1])
       self.conn.commit()
     #删除数据
     def deleteTube(self,tubeListName,material,diameter,thickness):

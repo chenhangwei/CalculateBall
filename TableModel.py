@@ -21,7 +21,8 @@ class TableModel(QAbstractTableModel):
         if role == Qt.DisplayRole:
             if orientation == Qt.Horizontal:
                 if section < len(self._headers):
-                    return self._headers[section]
+                    import i18n
+                    return i18n.tr(self._headers[section])
             elif orientation == Qt.Vertical:
                 return section+1
         return None

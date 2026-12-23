@@ -3,11 +3,13 @@ from Cable import Cable
 from TableModel import TableModel
 from resource_path import get_resource_path
 from aerostat_physics import KGF_PER_KN
+import material_db
 
 class ManageCable:
     
     def __init__(self):
-        self.conn=sqlite3.connect(get_resource_path('Cable.db'))
+        self.path=get_resource_path('Cable.db')
+        self.conn=sqlite3.connect(self.path)
         self.cursor=self.conn.cursor()    
     def createCableTable(self,cableListName):
         create='''
@@ -21,6 +23,7 @@ class ManageCable:
         print(create)
         self.cursor.execute(create)
         self.conn.commit()
+        material_db.migrate(self.conn, self.path)
     #插入数据
     def insertCable(self,cableListName,cable:Cable):
         data=(cable.material,cable.diameter,cable.unitWeight,cable.breakingForce/KGF_PER_KN) 
@@ -55,13 +58,14 @@ class ManageCable:
         for row in data:
             if row[4] is not None:
                 row[4]=round(row[4]*KGF_PER_KN,1)
-        tableModel=TableModel(data,headers)
+        tableModel=TableModel(data,list(headers)+material_db.PROVENANCE_HEADERS)
         return tableModel
     #更新数据
-    def  updateCable(self,cableListName,cable:Cable):
-      data=(cable.unitWeight,cable.breakingForce/KGF_PER_KN,cable.material,cable.diameter,)
-      update='''UPDATE {} SET unitWeight=?,breakingForce=?  WHERE material=? AND diameter=?'''.format(cableListName)
-      self.cursor.execute(update,data)
+    def  updateCable(self,cableListName,cable:Cable,row_id=None):
+      key=('id=?',(row_id,)) if row_id is not None else ('material=? AND diameter=?',(cable.material,cable.diameter))
+      data=(cable.unitWeight,cable.breakingForce/KGF_PER_KN)
+      update='''UPDATE {} SET unitWeight=?,breakingForce=?  WHERE {}'''.format(cableListName,key[0])
+      self.cursor.execute(update,data+key[1])
       self.conn.commit()
     #删除数据
     def deleteCable(self,cableListName,material,diameter):

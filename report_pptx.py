@@ -18,6 +18,7 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Inches, Pt
 
+from aerostat_model import overall_status
 from aerostat_physics import KGF_PER_KN, kn_to_kg
 from aerostat_wind import MODE_TABLE, beaufort_level, beaufort_text, gradient_height, gust_factor
 from report_docx import KIND_NAME, force_text, kgf, n, verdict_of
@@ -1141,16 +1142,11 @@ class PptReport:
         return f"{size}{self.name}设计计算报告"
 
     def overall(self):
-        gas_ok = not self.gas["alarms"]
-        ok = gas_ok and self.work["ok"] and self.surv["ok"] and self.maxw["scale"] > 0
-        if ok:
-            return True, "全部校核合格"
-        reasons = list(self.gas["alarms"]) + list(self.work["failures"])
-        if not self.surv["ok"]:
-            reasons += [f"生存风：{t}" for t in self.surv["failures"]]
-        if self.maxw["scale"] <= 0 and not reasons:
-            reasons.append("静风下即不满足校核")
-        return False, "；".join(reasons[:2])
+        status = overall_status(self.res)
+        if status["state"] == "ok":
+            return "ok", "全部校核合格"
+        reasons = status["failures"] if status["state"] == "fail" else status["unchecked"]
+        return status["state"], "；".join(reasons[:2]) + ("等" if len(reasons) > 2 else "")
 
     def _new_slide(self, section_tag, slide_title, transition="fade"):
         self.page_no += 1
@@ -1276,11 +1272,11 @@ class PptReport:
                  size=16, color=SKY)
 
         # 综合结论徽章
-        ok, text = self.overall()
-        badge_bg = GREEN if ok else RED
+        state, text = self.overall()
+        badge_bg = {"ok": GREEN, "pending": AMBER, "fail": RED}[state]
         _rect(slide, Inches(1.05), Inches(3.92), Inches(10.8), Inches(0.76), badge_bg, rounded=True)
         _textbox(slide, Inches(1.28), Inches(3.92), Inches(10.4), Inches(0.76),
-                 f"综合校核结论：{'合格' if ok else '不合格'}  （{text}）",
+                 f"综合校核结论：{ {'ok': '合格', 'pending': '待完善', 'fail': '不合格'}[state]}  （{text}）",
                  size=15, bold=True, color=WHITE, valign=MSO_ANCHOR.MIDDLE)
 
         # 底部项目元数据卡片
@@ -1718,11 +1714,12 @@ class PptReport:
     def slide_conclusion(self):
         num = 10 + (1 if self.res.get("mooring") else 0) + (1 if self.images.get("sweep") else 0)
         slide = self._new_slide(f"{num:02d} 结论建议", "设计总评与工程建议", "fade")
-        ok, text = self.overall()
-        banner_col = GREEN if ok else RED
+        state, text = self.overall()
+        banner_col = {"ok": GREEN, "pending": AMBER, "fail": RED}[state]
         _rect(slide, Inches(0.55), Inches(1.02), Inches(12.23), Inches(0.86), banner_col, rounded=True)
         _textbox(slide, Inches(0.80), Inches(1.02), Inches(11.73), Inches(0.86),
-                 f"总体结论：{'设计方案合格，满足全部校核条件' if ok else '存在未通过项：' + text}",
+                 "总体结论：" + {"ok": "设计方案合格，满足全部校核条件", "pending": "结论待完善：" + text,
+                               "fail": "存在未通过项：" + text}[state],
                  size=17, bold=True, color=WHITE, valign=MSO_ANCHOR.MIDDLE)
 
         # 三大支柱卡片
@@ -1749,7 +1746,7 @@ class PptReport:
         # 下方：精简工程建议（最多 4 条，简明扼要）
         y_adv = _card(slide, Inches(0.55), Inches(4.12), Inches(12.23), Inches(2.80), "核心工程建议", SLATE_DARK)
         from report_docx import Report as DocxReport
-        advice = DocxReport(self.ctx).suggestions(ok)[:4]
+        advice = DocxReport(self.ctx).suggestions(state == "ok")[:4]
         _styled_table(slide, Inches(0.75), y_adv, Inches(11.83), Inches(2.18),
                       ["序号", "建议措施"], [(f"{i}", item) for i, item in enumerate(advice, 1)],
                       [0.9, 10.93], font_pt=10.5)

@@ -6,17 +6,25 @@ import math
 
 from PyQt5.QtCore import QByteArray, QEvent, QObject, QPoint, QRect, QSettings, QSize, Qt, QTimer
 from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import (QApplication, QDockWidget, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
-                             QMainWindow, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
-                             QToolButton, QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QApplication, QDialog, QDockWidget, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
+                             QLineEdit, QMainWindow, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
+                             QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 import calc_controller
+import guidance
 import page_state
+import scheme_compare
+import workflow
 from aerostat_3d import Aerostat3DWidget
+from aerostat_audio import AerostatAudioEngine
 from aerostat_physics import kn_to_kg
+from check_matrix import build_matrix
 from diagrams import BudgetCanvas, MooringCanvas, TetherCanvas, VolumeCanvas, WindCanvas
 from i18n import tr
 from intelligent_assistant import AssistantPanel, WindSensitivityCanvas, analyze_design
+from matrix_panel import MatrixPanel
+
+LAYOUT_VERSION = 2  # 默认布局变化时递增：旧的停靠状态不再恢复
 
 
 class FlowLayout(QLayout):
@@ -307,19 +315,19 @@ class _QuickInputHUD(_TranslucentHUD):
             u_lbl = QLabel(unit, self._body)
             u_lbl.setStyleSheet("color: #64748b; font-size: 8pt;")
 
-            def _to_src(txt, s=src, k=key, p=prefix):
+            def _to_src(txt, k=key, p=prefix):
                 if self._syncing:
                     return
                 self._syncing = True
                 try:
-                    if s.text() != txt:
-                        s.setText(txt)
+                    workflow.push_to_source(ui, p, k, txt)
                     if self._on_edit_cb:
                         self._on_edit_cb(p, k, resort=False)
                 finally:
                     self._syncing = False
 
             ed.textEdited.connect(_to_src)
+            ed.editingFinished.connect(lambda k=key, p=prefix: workflow.finish_size_edit(p, k))
             self._body_lay.addWidget(lbl, r, 0)
             self._body_lay.addWidget(ed, r, 1)
             self._body_lay.addWidget(u_lbl, r, 2)
@@ -405,7 +413,7 @@ class _QuickOutputHUD(_TranslucentHUD):
                 lbl.setToolTip(txt)
                 if "不合格" in txt:
                     lbl.setStyleSheet("font-weight: bold; font-size: 8.5pt; color: #dc2626; min-height: 0px; max-height: 220px;")
-                elif "注意" in txt:
+                elif "注意" in txt or "待完善" in txt:
                     lbl.setStyleSheet("font-weight: bold; font-size: 8.5pt; color: #ea580c; min-height: 0px; max-height: 220px;")
                 elif "合格" in txt:
                     lbl.setStyleSheet("font-weight: bold; font-size: 8.5pt; color: #16a34a; min-height: 0px; max-height: 220px;")
@@ -425,8 +433,15 @@ class DesignStudioWidget(QWidget):
         self.main_window = main_window
         self.open_drag_fn = open_drag_fn
         self.active_prefix = "Sphere"
-        self._last_seq = {}
+        self._trend_key = None
         self._zen_mode = False
+        self._schemes = []
+        self._mission_pages = {}
+        self._step_tabs = {}
+        self._step_states = {}
+        self._step_keys = {}
+        self._hints_collapsed = QSettings("CalculateApp", "WorkspaceLayout").value("hints_collapsed", False, type=bool)
+        self.standby_enabled = QSettings("CalculateApp", "WorkspaceLayout").value("standby_enabled", False, type=bool)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(4, 4, 4, 4)
@@ -486,7 +501,45 @@ class DesignStudioWidget(QWidget):
         gd_lay.addWidget(self.btn_inputs)
         primary_row.addWidget(grp_data)
 
+        # 项目文件与方案对比常驻主栏
+        grp_file, gfile_lay = _make_group(cmd_bar, "项目文件", "file")
+        for text, slot in (
+            ("💾 保存", lambda: page_state.save_page(self.ui, self.active_prefix, self.main_window)),
+            ("📂 打开", lambda: page_state.open_file(self.ui, self.main_window)),
+            ("📄 报告", lambda: self.ui.tabWidget.setCurrentWidget(self.ui.PrintPage)),
+            ("➕ 加入对比", self.add_scheme),
+            ("⚖ 方案对比", self.show_comparison),
+        ):
+            b = QPushButton(text, grp_file)
+            b.setProperty("class", "GhostBtn")
+            b.setFixedHeight(24)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, f=slot: f())
+            gfile_lay.addWidget(b)
+        primary_row.addWidget(grp_file)
+
+        grp_render, gr_lay = _make_group(cmd_bar, "渲染模式", "render")
+        self._grp_render = grp_render
+        self._render_mode_buttons = {}
+        for key, text in (("engineering", "工程透视"), ("stress", "应力云图"), ("tether", "全缆场景")):
+            btn = QPushButton(text, grp_render)
+            btn.setProperty("class", "SegBtn")
+            btn.setCheckable(True)
+            btn.setChecked(key == "engineering")
+            btn.setFixedHeight(24)
+            btn.setCursor(Qt.PointingHandCursor)
+            self._render_mode_buttons[key] = btn
+            gr_lay.addWidget(btn)
+        primary_row.addWidget(grp_render)
+
         primary_row.addStretch(1)
+
+        self.btn_help = QPushButton("❓ 使用说明", cmd_bar)
+        self.btn_help.setProperty("class", "GhostBtn")
+        self.btn_help.setFixedHeight(26)
+        self.btn_help.setCursor(Qt.PointingHandCursor)
+        self.btn_help.clicked.connect(lambda _=False: self.show_help())
+        primary_row.addWidget(self.btn_help)
 
         self.btn_more_tools = QPushButton("▾ 展开工具", cmd_bar)
         self.btn_more_tools.setProperty("class", "GhostBtn")
@@ -494,7 +547,7 @@ class DesignStudioWidget(QWidget):
         self.btn_more_tools.setChecked(False)
         self.btn_more_tools.setFixedHeight(26)
         self.btn_more_tools.setCursor(Qt.PointingHandCursor)
-        self.btn_more_tools.setToolTip("展开/收起：设计分析（智能初选/选型/风阻）、项目文件、面板布局与三维视图控制")
+        self.btn_more_tools.setToolTip("展开/收起：设计分析（智能初选/选型/风阻）、项目文件、面板布局与三维辅助工具（渲染模式常驻显示）")
         self.btn_more_tools.clicked.connect(self.toggle_extra_tools)
         primary_row.addWidget(self.btn_more_tools)
 
@@ -525,21 +578,6 @@ class DesignStudioWidget(QWidget):
             gdes_lay.addWidget(b)
         extra_flow.addWidget(grp_design)
 
-        # 分组 B：项目文件
-        grp_file, gfile_lay = _make_group(extra_wrap, "项目文件", "file")
-        for text, slot in (
-            ("💾 保存", lambda: page_state.save_page(self.ui, self.active_prefix, self.main_window)),
-            ("📂 打开", lambda: page_state.open_file(self.ui, self.main_window)),
-            ("📄 报告", lambda: self.ui.tabWidget.setCurrentWidget(self.ui.PrintPage)),
-        ):
-            b = QPushButton(text, grp_file)
-            b.setProperty("class", "GhostBtn")
-            b.setFixedHeight(24)
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(slot)
-            gfile_lay.addWidget(b)
-        extra_flow.addWidget(grp_file)
-
         # 分组 C：面板布局
         grp_ws, gws_lay = _make_group(extra_wrap, "面板布局", "panel")
         self._dock_toggles = {}
@@ -554,7 +592,7 @@ class DesignStudioWidget(QWidget):
         self.btn_hud = QPushButton("⚡ 浮窗", grp_ws)
         self.btn_hud.setProperty("class", "DockChip")
         self.btn_hud.setCheckable(True)
-        self.btn_hud.setChecked(True)
+        self.btn_hud.setChecked(False)
         self.btn_hud.setFixedHeight(24)
         self.btn_hud.setCursor(Qt.PointingHandCursor)
         self.btn_hud.setToolTip("显示/隐藏三维视口左下角「常用参数」与右侧「实时结论与关键指标」半透明浮窗")
@@ -568,9 +606,19 @@ class DesignStudioWidget(QWidget):
         self.btn_zen.setToolTip("一键隐藏所有周围工具窗口，仅保留主三维图形窗口")
         self.btn_zen.clicked.connect(self.toggle_zen_mode)
 
+        self.btn_standby = QPushButton("待机动画", grp_ws)
+        self.btn_standby.setProperty("class", "DockChip")
+        self.btn_standby.setCheckable(True)
+        self.btn_standby.setChecked(self.standby_enabled)
+        self.btn_standby.setFixedHeight(24)
+        self.btn_standby.setCursor(Qt.PointingHandCursor)
+        self.btn_standby.setToolTip("开启后，启动时和闲置 20 秒进入代码雨待机画面（默认关闭）")
+        self.btn_standby.clicked.connect(self.set_standby_enabled)
+
         gws_lay.addWidget(self.btn_analytics)
         gws_lay.addWidget(self.btn_hud)
         gws_lay.addWidget(self.btn_zen)
+        gws_lay.addWidget(self.btn_standby)
         extra_flow.addWidget(grp_ws)
 
         self._grp_extra = extra_wrap
@@ -587,7 +635,11 @@ class DesignStudioWidget(QWidget):
             QMainWindow.AnimatedDocks | QMainWindow.AllowNestedDocks | QMainWindow.AllowTabbedDocks
         )
 
-        self.view3d = Aerostat3DWidget(self.dock_host)
+        self.view3d = Aerostat3DWidget(self.dock_host, include_mode_group=False)
+        self.view3d._grp_mode = self._grp_render
+        self.view3d._mode_buttons = self._render_mode_buttons
+        for key, btn in self._render_mode_buttons.items():
+            btn.clicked.connect(lambda _=False, k=key: self.view3d._select_mode(k))
         self.dock_host.setCentralWidget(self.view3d)
 
         # 左下角半透明常用输入浮窗 & 右下角半透明核心输出浮窗
@@ -611,21 +663,32 @@ class DesignStudioWidget(QWidget):
         # 实时结论与关键指标已整合为右侧半透明浮窗 quick_output_hud，保留 _kpi_labels 兼容引用
         self._kpi_labels = self.quick_output_hud._labels
 
-        # Dock 1：左侧集中式数据输入
+        # Dock 1：左侧分步设计输入（步骤导航 + 当前步骤内容）
         left_panel = QWidget()
-        left_panel.setMinimumWidth(360)
-        left_layout = QVBoxLayout(left_panel)
+        left_panel.setMinimumWidth(440)
+        left_layout = QHBoxLayout(left_panel)
         left_layout.setContentsMargins(2, 2, 2, 2)
+        self.navigator = workflow.StepNavigator(left_panel)
+        left_layout.addWidget(self.navigator)
         self.input_stack = QStackedWidget(left_panel)
         self._compact_page(ui.SpherePage, "Sphere")
         self._compact_page(ui.AirshipPage, "AirShip")
         self.input_stack.addWidget(ui.SpherePage)
         self.input_stack.addWidget(ui.AirshipPage)
-        left_layout.addWidget(self.input_stack, 1)
-        self.dock_inputs = _CollapsibleDock("集中式数据输入与校核明细", left_panel, self.dock_host)
+        column = QVBoxLayout()
+        column.setSpacing(3)
+        self.step_guide = workflow.StepGuide(left_panel)
+        self.step_guide.linkRequested.connect(self._follow_guide)
+        column.addWidget(self.step_guide)
+        column.addWidget(self.input_stack, 1)
+        left_layout.addLayout(column, 1)
+        self.navigator.currentRowChanged.connect(self._go_to_step)
+        self.dock_inputs = _CollapsibleDock("设计步骤", left_panel, self.dock_host)
 
-        # Dock 3：底部智能助手与实时趋势曲线
+        # Dock 3：底部校核矩阵、智能助手与实时趋势曲线
         self.analytics_tabs = QTabWidget()
+        self.matrix_panel = MatrixPanel(self.analytics_tabs)
+        self.matrix_panel.locateRequested.connect(self.locate_field)
         self.assistant_panel = AssistantPanel(self.analytics_tabs)
         self.assistant_panel.actionRequested.connect(self._handle_assistant_action)
         self.wind_trend = WindSensitivityCanvas()
@@ -635,6 +698,7 @@ class DesignStudioWidget(QWidget):
         self.volume_2d = VolumeCanvas(200)
         self.moor_2d = MooringCanvas(200)
 
+        self.analytics_tabs.addTab(self.matrix_panel, "校核矩阵")
         self.analytics_tabs.addTab(self.assistant_panel, "智能设计助手")
         self.analytics_tabs.addTab(self.wind_trend, "风速敏感性趋势")
         self.analytics_tabs.addTab(self.tether_2d, "受力与姿态(2D)")
@@ -642,20 +706,246 @@ class DesignStudioWidget(QWidget):
         self.analytics_tabs.addTab(self.lift_2d, "浮力与重量瀑布")
         self.analytics_tabs.addTab(self.volume_2d, "氦气与副气囊")
         self.analytics_tabs.addTab(self.moor_2d, "锚泊受力")
-        self.dock_analytics = _CollapsibleDock("智能辅助与实时趋势分析", self.analytics_tabs, self.dock_host)
+        self.analytics_tabs.currentChanged.connect(lambda _i: self.refresh_from_controller(self.active_prefix))
+        self.dock_analytics = _CollapsibleDock("校核与分析", self.analytics_tabs, self.dock_host)
 
         for dock, tb in ((self.dock_inputs, self.btn_inputs), (self.dock_analytics, self.btn_analytics)):
-            tb.clicked.connect(lambda checked, d=dock: d.setVisible(checked))
+            tb.clicked.connect(lambda checked, d=dock: (
+                d.setVisible(checked),
+                self.audio.play_book_flip(opening=checked) if hasattr(self, "audio") else None,
+            ))
             dock.visibilityChanged.connect(lambda vis, b=tb: b.setChecked(vis))
             self._dock_toggles[dock] = tb
+
+        self._initializing = True
+        self._standby_saved = None
+        self.audio = AerostatAudioEngine(self, enabled=True)
+        self.view3d.audioToggled.connect(self.audio.set_enabled)
+        self.view3d.blackholeChanged.connect(self._on_blackhole_changed)
+        self.view3d.canvas.userActivity.connect(self._reset_idle_timer)
 
         self.restore_workspace_state()
         self.quick_input_hud.rebuild(self.ui, self.active_prefix, self._top_freq_keys(self.active_prefix))
         self.position_overlays()
+        self._bind_button_sounds()
+
+        # 待机动画默认关闭；开启后启动即待机，并在闲置 20 秒后再次进入
+        self._idle_timeout_ms = 20_000
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setSingleShot(True)
+        self._idle_timer.setInterval(self._idle_timeout_ms)
+        self._idle_timer.timeout.connect(self._on_idle_timeout)
+
         app = QApplication.instance()
         if app is not None:
+            app.installEventFilter(self)
             app.aboutToQuit.connect(self.save_workspace_state)
+            app.aboutToQuit.connect(self._cleanup_audio_and_filter)
+
+        self._initializing = False
+        if self.standby_enabled:
+            self.view3d.enter_blackhole(instant=True)
+            self.audio.set_scene("blackhole")
+            self._idle_timer.start()
         root.addWidget(self.dock_host, 1)
+
+    def _cleanup_audio_and_filter(self):
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.removeEventFilter(self)
+            except Exception:
+                pass
+        if hasattr(self, "_idle_timer"):
+            self._idle_timer.stop()
+        if hasattr(self, "audio"):
+            self.audio.shutdown()
+
+    def closeEvent(self, event):
+        self._cleanup_audio_and_filter()
+        super().closeEvent(event)
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype in (QEvent.MouseButtonPress, QEvent.Wheel, QEvent.KeyPress):
+            self._reset_idle_timer()
+            # 点击工具栏/面板控件或键盘输入时自动从黑洞平滑唤醒当前浮空器
+            if self.view3d.canvas.in_blackhole and obj is not self.view3d.canvas:
+                if etype == QEvent.KeyPress or isinstance(obj, (QPushButton, QToolButton, QLineEdit)):
+                    self.view3d.exit_blackhole(instant=False)
+        return super().eventFilter(obj, event)
+
+    def _reset_idle_timer(self):
+        if self.standby_enabled and hasattr(self, "_idle_timer"):
+            self._idle_timer.start(self._idle_timeout_ms)
+
+    def set_standby_enabled(self, enabled):
+        self.standby_enabled = bool(enabled)
+        self.btn_standby.setChecked(self.standby_enabled)
+        QSettings("CalculateApp", "WorkspaceLayout").setValue("standby_enabled", self.standby_enabled)
+        if self.standby_enabled:
+            self._reset_idle_timer()
+        else:
+            self._idle_timer.stop()
+
+    # ------------------------------------------------ 步骤导航与定位
+    def _go_to_step(self, index):
+        tabs = self._step_tabs.get(self.active_prefix)
+        if tabs is not None and 0 <= index < tabs.count():
+            tabs.setCurrentIndex(index)
+
+    def refresh_navigation(self):
+        tabs = self._step_tabs.get(self.active_prefix)
+        if tabs is None or not hasattr(self, "step_guide"):
+            return
+        titles = [tabs.tabText(i) for i in range(tabs.count())]
+        self.navigator.set_steps(titles, self._step_states.get(self.active_prefix, {}), tabs.currentIndex())
+        self._refresh_guide()
+
+    def _refresh_guide(self):
+        prefix = self.active_prefix
+        tabs = self._step_tabs[prefix]
+        index = tabs.currentIndex()
+        key = self._step_keys[prefix][index]
+        actions = self.matrix_panel.actions
+        if index:
+            widgets = [(a, workflow.field_widget(self.ui, prefix, a["field_key"])) for a in actions]
+            shown = [a for a, w in widgets if w is not None and workflow.step_of(tabs, w) == index]
+        else:
+            shown = actions
+        self.step_guide.set_content(tabs.tabText(index), tr(guidance.STEP_HELP[key]), shown, len(actions),
+                                    self._hints_collapsed)
+
+    def _follow_guide(self, link):
+        if link == "toggle":
+            self._hints_collapsed = not self._hints_collapsed
+            QSettings("CalculateApp", "WorkspaceLayout").setValue("hints_collapsed", self._hints_collapsed)
+            self.refresh_navigation()
+        elif link.startswith("go:"):
+            self.locate_field(link[3:])
+
+    def show_help(self):
+        dialog = QDialog(self.main_window)
+        dialog.setWindowTitle("使用说明")
+        dialog.resize(640, 560)
+        layout = QVBoxLayout(dialog)
+        browser = QTextBrowser(dialog)
+        browser.setHtml(guidance.HELP_HTML)
+        layout.addWidget(browser)
+        close = QPushButton("知道了", dialog)
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.exec_()
+
+    def locate_field(self, key):
+        self.dock_inputs.setVisible(True)
+        if self.dock_inputs._collapsed:
+            self.dock_inputs.toggle_collapse()
+        tabs = self._step_tabs.get(self.active_prefix)
+        if tabs is not None:
+            workflow.locate(self.ui, self.active_prefix, tabs, key)
+            self.refresh_navigation()
+
+    def _update_step_states(self, prefix, matrix):
+        severity = {"warn": 1, "unchecked": 2, "fail": 3}
+        states = {}
+        tabs = self._step_tabs.get(prefix)
+        if tabs is None:
+            return
+        for _, _, by_case in matrix["rows"]:
+            for cell in by_case.values():
+                if cell.state not in severity or not cell.field_key:
+                    continue
+                widget = workflow.field_widget(self.ui, prefix, cell.field_key)
+                index = workflow.step_of(tabs, widget) if widget is not None else None
+                if index is not None and severity[cell.state] > severity.get(states.get(index), 0):
+                    states[index] = cell.state
+        self._step_states[prefix] = states
+
+    # ------------------------------------------------ 方案对比
+    def add_scheme(self):
+        number = len(self._schemes) + 1
+        kind = "气球" if self.active_prefix == "Sphere" else "飞艇"
+        scheme = scheme_compare.snapshot(self.ui, self.active_prefix, f"方案{number} · {kind}")
+        if scheme is None:
+            self._show_toast("尚无计算结果，无法加入对比")
+            return
+        self._schemes.append(scheme)
+        self._show_toast(f"已加入{scheme['name']}（共 {len(self._schemes)} 个方案）")
+
+    def show_comparison(self):
+        if not self._schemes:
+            self._show_toast("请先点击“加入对比”保存当前方案")
+            return
+        scheme_compare.CompareDialog(self._schemes, self.load_scheme, self.main_window).exec_()
+
+    def load_scheme(self, scheme):
+        page_state.apply_payload(self.ui, scheme["payload"])
+        self.switch_type(scheme["prefix"])
+        self._show_toast(f"已载入{scheme['name']}")
+
+    def _on_idle_timeout(self):
+        if self.isVisible() and not self.view3d.canvas.in_blackhole:
+            self.view3d.enter_blackhole(instant=False)
+
+    def _apply_standby_chrome(self, standby):
+        """待机状态隐藏全部其他界面元素（仅保留黑洞画布与顶部“等待中...”），退出待机时完整恢复。"""
+        if standby:
+            if self._standby_saved is None:
+                self._standby_saved = {
+                    "inputs": self.btn_inputs.isChecked(),
+                    "analytics": self.btn_analytics.isChecked(),
+                    "hud": self.btn_hud.isChecked(),
+                }
+            self._cmd_bar.setVisible(False)
+            self.view3d._bar_frame.setVisible(False)
+            for dock in (self.dock_inputs, self.dock_analytics):
+                dock.blockSignals(True)
+                dock.setVisible(False)
+                dock.blockSignals(False)
+            self.quick_input_hud.setVisible(False)
+            self.quick_output_hud.setVisible(False)
+        else:
+            saved = self._standby_saved
+            self._standby_saved = None
+            self._cmd_bar.setVisible(True)
+            self.view3d.set_toolbar_visible(self.btn_more_tools.isChecked())
+            if saved is not None:
+                for dock, btn, key in (
+                    (self.dock_inputs, self.btn_inputs, "inputs"),
+                    (self.dock_analytics, self.btn_analytics, "analytics"),
+                ):
+                    vis = bool(saved.get(key, False))
+                    dock.blockSignals(True)
+                    dock.setVisible(vis)
+                    dock.blockSignals(False)
+                    btn.setChecked(vis)
+                hud_vis = bool(saved.get("hud", True))
+                self.quick_input_hud.setVisible(hud_vis)
+                self.quick_output_hud.setVisible(hud_vis)
+                self.btn_hud.setChecked(hud_vis)
+            self.position_overlays()
+
+    def _on_blackhole_changed(self, active):
+        self._apply_standby_chrome(bool(active))
+        if not hasattr(self, "audio"):
+            return
+        if active:
+            self.audio.set_scene("blackhole")
+        else:
+            scene = "sphere" if self.active_prefix == "Sphere" else "airship"
+            state = calc_controller._last.get(self.active_prefix)
+            vol = state["geometry"]["volume"] if state else None
+            self.audio.set_scene(scene, vol)
+            self._reset_idle_timer()
+
+    def _bind_button_sounds(self):
+        """给工作台所有普通按钮绑定轻快“哒”声（展开/收起按钮单独使用低沉石块摩擦声）。"""
+        stone_btns = {self.btn_more_tools, self.btn_inputs, self.btn_analytics, self.btn_hud}
+        for btn in self.findChildren(QPushButton):
+            if btn in stone_btns:
+                continue
+            btn.clicked.connect(lambda _=False: self.audio.play_click())
 
     def _load_freq_counts(self):
         s = QSettings("CalculateApp", "WorkspaceLayout")
@@ -739,11 +1029,14 @@ class DesignStudioWidget(QWidget):
             self._show_toast(f"✨ 当前{name} {new_val} m 已是当前负载与环境条件下的推荐最小可行尺寸")
 
     def toggle_extra_tools(self, visible):
+        import i18n
         vis = bool(visible)
         self._grp_extra.setVisible(vis)
         self.view3d.set_toolbar_visible(vis)
         self.btn_more_tools.setChecked(vis)
-        self.btn_more_tools.setText("▴ 收起工具" if vis else "▾ 展开工具")
+        self.btn_more_tools.setText(i18n.tr("▴ 收起工具") if vis else i18n.tr("▾ 展开工具"))
+        if not getattr(self, "_initializing", False) and hasattr(self, "audio"):
+            self.audio.play_book_flip(opening=vis)
         self.position_overlays()
 
     def _on_hud_opacity_changed(self, pct):
@@ -753,12 +1046,16 @@ class DesignStudioWidget(QWidget):
     def toggle_quick_huds(self, visible):
         self.quick_input_hud.setVisible(bool(visible))
         self.quick_output_hud.setVisible(bool(visible))
+        if not getattr(self, "_initializing", False) and hasattr(self, "audio"):
+            self.audio.play_book_flip(opening=bool(visible))
         if visible:
             self.position_overlays()
         self.view3d.canvas.update()
 
     def save_workspace_state(self):
         """保存主窗口几何、停靠/浮动工具窗口位置与显隐、折叠状态及三维视图模式。"""
+        if getattr(self, "_standby_saved", None) is not None:
+            self._apply_standby_chrome(False)
         s = QSettings("CalculateApp", "WorkspaceLayout")
         if self.main_window is not None:
             s.setValue("main_geometry", self.main_window.saveGeometry())
@@ -767,6 +1064,8 @@ class DesignStudioWidget(QWidget):
         s.setValue("view3d_mode", self.view3d.canvas.mode)
         s.setValue("hud_opacity", self.view3d.alpha_slider.value())
         s.setValue("toolbar_expanded", self.btn_more_tools.isChecked())
+        s.setValue("layout_version", LAYOUT_VERSION)
+        s.setValue("hud_visible", self.btn_hud.isChecked())
         for key, dock in (("inputs", self.dock_inputs), ("analytics", self.dock_analytics)):
             s.setValue(f"collapsed_{key}", dock._collapsed)
         for key, cb in (("labels", self.view3d.cb_labels), ("forces", self.view3d.cb_forces),
@@ -775,14 +1074,15 @@ class DesignStudioWidget(QWidget):
         s.sync()
 
     def restore_workspace_state(self):
-        """恢复上次关闭时的窗口与工具栏布局；首次启动时保持纯三维默认视图。"""
+        """恢复上次关闭时的窗口与工具栏布局；首次启动或布局版本更新时用默认布局（步骤输入 + 三维 + 校核矩阵）。"""
         s = QSettings("CalculateApp", "WorkspaceLayout")
         geom = s.value("main_geometry")
         if isinstance(geom, QByteArray) and not geom.isEmpty() and self.main_window is not None:
             self.main_window.restoreGeometry(geom)
 
         dock_state = s.value("dock_state")
-        if isinstance(dock_state, QByteArray) and not dock_state.isEmpty():
+        current_layout = s.value("layout_version", 0, type=int) >= LAYOUT_VERSION
+        if current_layout and isinstance(dock_state, QByteArray) and not dock_state.isEmpty():
             # 先加入默认区域再 restoreState，确保所有 objectName 匹配
             self.reset_dock_layout(show_docks=False)
             self.dock_host.restoreState(dock_state)
@@ -794,7 +1094,13 @@ class DesignStudioWidget(QWidget):
             self._zen_mode = not any_vis
             self.btn_zen.setChecked(self._zen_mode)
         else:
-            self.reset_dock_layout(show_docks=False)
+            self.reset_dock_layout(show_docks=True)
+
+        if getattr(self, "_standby_saved", None) is None:
+            show_hud = current_layout and s.value("hud_visible", False, type=bool)
+            self.btn_hud.setChecked(show_hud)
+            self.quick_input_hud.setVisible(show_hud)
+            self.quick_output_hud.setVisible(show_hud)
 
         mode = s.value("view3d_mode", "engineering", type=str)
         if mode in self.view3d._mode_buttons:
@@ -826,8 +1132,10 @@ class DesignStudioWidget(QWidget):
             self.dock_host.addDockWidget(area, dock)
             dock.setVisible(bool(show_docks))
         if show_docks:
-            self.dock_host.resizeDocks([self.dock_inputs], [420], Qt.Horizontal)
-            self.dock_host.resizeDocks([self.dock_analytics], [240], Qt.Vertical)
+            self.dock_host.resizeDocks([self.dock_inputs], [600], Qt.Horizontal)
+            screen = QApplication.primaryScreen()
+            tall = screen is None or screen.availableGeometry().height() >= 950
+            self.dock_host.resizeDocks([self.dock_analytics], [390 if tall else 270], Qt.Vertical)
 
     def toggle_zen_mode(self):
         self._zen_mode = not self._zen_mode
@@ -856,29 +1164,40 @@ class DesignStudioWidget(QWidget):
 
         if prefix == "Sphere":
             col_names = [
-                ("groupBox_SphereGeometry", "① 外形·膜材"),
-                ("groupBox_SphereMaterial", "② 环境·浮力"),
-                ("groupBox_SphereLoad", "③ 副气囊"),
-                ("groupBox_SpherePayload", "④ 载荷·设备"),
-                ("groupBox_SphereRopes", "⑤ 拉点·绳组"),
-                ("groupBox_SphereCable", "⑥ 风场·系留"),
+                ("groupBox_SphereGeometry", "② 外形·膜材"),
+                ("groupBox_SphereMaterial", "③ 环境·浮力"),
+                ("groupBox_SphereLoad", "④ 副气囊"),
+                ("groupBox_SpherePayload", "⑤ 载荷·设备"),
+                ("groupBox_SphereRopes", "⑥ 拉点·绳组"),
+                ("groupBox_SphereCable", "⑦ 风场·系留"),
+                ("groupBox_SphereGround", "⑧ 地面系统"),
             ]
         else:
             self._split_airship_tail_group(page)
             col_names = [
-                ("groupBox_AirShipGeometry", "① 艇身·膜材"),
-                ("groupBox_AirShipTailAero", "② 尾翼·气动"),
-                ("groupBox_AirShipMaterial", "③ 环境·浮力"),
-                ("groupBox_AirShipLoad", "④ 副气囊"),
-                ("groupBox_AirShipPayload", "⑤ 载荷·设备"),
-                ("groupBox_AirShipRopes", "⑥ 拉点·绳组"),
-                ("groupBox_AirShipCable", "⑦ 风场·系留"),
+                ("groupBox_AirShipGeometry", "② 艇身·膜材"),
+                ("groupBox_AirShipTailAero", "③ 尾翼·气动"),
+                ("groupBox_AirShipMaterial", "④ 环境·浮力"),
+                ("groupBox_AirShipLoad", "⑤ 副气囊"),
+                ("groupBox_AirShipPayload", "⑥ 载荷·设备"),
+                ("groupBox_AirShipRopes", "⑦ 拉点·绳组"),
+                ("groupBox_AirShipCable", "⑧ 风场·系留"),
+                ("groupBox_AirShipGround", "⑨ 地面系统"),
             ]
+
+        mission = workflow.MissionPage(self.ui, prefix, self._apply_smart_size, sub_tabs)
+        self._mission_pages[prefix] = mission
+        mission_scroll = QScrollArea(sub_tabs)
+        mission_scroll.setWidgetResizable(True)
+        mission_scroll.setFrameShape(QFrame.NoFrame)
+        mission_scroll.setWidget(mission)
+        sub_tabs.addTab(mission_scroll, "① 任务需求")
 
         for obj_name, tab_title in col_names:
             gb = getattr(self.ui, obj_name, None)
             if gb is None:
                 continue
+            gb.setProperty("_title", gb.title())  # 页签已显示标题，组框标题清空后仍供报告附录使用
             gb.setTitle("")
             gb.setFlat(True)
             sc = QScrollArea(sub_tabs)
@@ -905,6 +1224,7 @@ class DesignStudioWidget(QWidget):
             rbox = getattr(self.ui, f"groupBox_{prefix}Result{idx}", None)
             if rbox is None:
                 continue
+            rbox.setProperty("_title", rbox.title())
             rbox.setTitle("")
             rbox.setFlat(True)
             r_sc = QScrollArea(res_tabs)
@@ -918,7 +1238,14 @@ class DesignStudioWidget(QWidget):
         res_lay.setContentsMargins(6, 8, 6, 4)
         res_lay.setSpacing(0)
         res_lay.addWidget(res_tabs, 1)
-        sub_tabs.addTab(res_container, "⑦ 校核明细" if prefix == "Sphere" else "⑧ 校核明细")
+        sub_tabs.addTab(res_container, "⑨ 校核明细" if prefix == "Sphere" else "⑩ 校核明细")
+        sub_tabs.tabBar().hide()  # 由左侧步骤导航切换
+        sub_tabs.setDocumentMode(True)
+        sub_tabs.currentChanged.connect(
+            lambda _i, p=prefix: self.refresh_navigation() if p == self.active_prefix else None)
+        self._step_tabs[prefix] = sub_tabs
+        self._step_keys[prefix] = ["任务需求"] + [title.split(" ", 1)[1] for _, title in col_names
+                                               if getattr(self.ui, _, None) is not None] + ["校核明细"]
 
         # 清空原 body_layout 中的空壳并放入 sub_tabs
         while body_layout.count():
@@ -972,6 +1299,9 @@ class DesignStudioWidget(QWidget):
         self.input_stack.setCurrentIndex(0 if prefix == "Sphere" else 1)
         self.quick_input_hud.rebuild(self.ui, prefix, self._top_freq_keys(prefix))
         self.position_overlays()
+        if not getattr(self, "_initializing", False) and self.view3d.canvas.in_blackhole:
+            self.view3d.exit_blackhole(instant=False)
+        self.refresh_navigation()
         self.refresh_from_controller(prefix)
 
     def _open_sweep(self):
@@ -1038,6 +1368,7 @@ class DesignStudioWidget(QWidget):
                 QFrame.ToolGroup { background-color: #0f172a; border: 1px solid #334155; border-radius: 6px; }
                 QLabel.CatTag_model  { background-color: #0c4a6e; color: #7dd3fc; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
                 QLabel.CatTag_data   { background-color: #14532d; color: #86efac; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
+                QLabel.CatTag_render { background-color: #164e63; color: #67e8f9; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
                 QLabel.CatTag_design { background-color: #312e81; color: #a5b4fc; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
                 QLabel.CatTag_file   { background-color: #78350f; color: #fcd34d; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
                 QLabel.CatTag_panel  { background-color: #581c87; color: #d8b4fe; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
@@ -1057,6 +1388,7 @@ class DesignStudioWidget(QWidget):
                 QFrame.ToolGroup { background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; }
                 QLabel.CatTag_model  { background-color: #e0f2fe; color: #0369a1; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
                 QLabel.CatTag_data   { background-color: #dcfce7; color: #15803d; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
+                QLabel.CatTag_render { background-color: #cffafe; color: #0e7490; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
                 QLabel.CatTag_design { background-color: #e0e7ff; color: #3730a3; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
                 QLabel.CatTag_file   { background-color: #fef3c7; color: #b45309; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
                 QLabel.CatTag_panel  { background-color: #f3e8ff; color: #7e22ce; border-radius: 3px; padding: 0px 5px; font-size: 7.5pt; font-weight: bold; }
@@ -1084,12 +1416,18 @@ class DesignStudioWidget(QWidget):
         self.quick_input_hud.sync_values()
         self.quick_output_hud.sync_from_ui(self.ui, prefix)
         self.position_overlays()
+        if prefix in self._mission_pages:
+            self._mission_pages[prefix].sync()
 
-        # 2. 推送三维模型、智能助手与实时趋势数据
+        # 2. 推送校核矩阵、三维模型、智能助手与实时趋势数据
         state = calc_controller._last.get(prefix)
         if not state:
             return
         inp, res, geometry = state["inp"], state["res"], state["geometry"]
+        matrix = build_matrix(inp, res, geometry.get("tail_panel", {}).get("tail"))
+        self.matrix_panel.update_matrix(matrix, inp, res)
+        self._update_step_states(prefix, matrix)
+        self.refresh_navigation()
         analysis = analyze_design(prefix, inp, res, geometry)
         self.assistant_panel.update_analysis(analysis)
 
@@ -1108,12 +1446,15 @@ class DesignStudioWidget(QWidget):
             title = f"{tr('流线形系留飞艇', 'Streamlined Airship')}  L={char_len:.2f}m"
             aoa_deg = geometry.get("tail_panel", {}).get("aoa", shape.get("aoa_deg", 5.0))
 
-        verdict_level = "bad" if (gas["alarms"] or not work["ok"]) else ("warn" if not surv["ok"] else "ok")
+        verdict_level = {"fail": "bad", "pending": "warn", "ok": "ok"}[matrix["status"]["state"]]
         verdict_short = {
             "ok": tr("全工况合格", "All Checks Pass"),
-            "warn": tr("工作合格·生存需关注", "Work OK · Check Survival"),
+            "warn": tr("待完善·有未校核项", "Pending · Unchecked Items"),
             "bad": tr("存在不合格项", "Check Failed"),
         }[verdict_level]
+        controlling = matrix["controlling"]
+        margin = controlling[2].margin if controlling else None
+        margin_text = "" if margin is None else f"{tr('控制项裕度', 'Margin')} {margin * 100:+.0f}%"
         film = work["film"]
         film_stress_kn_m = float(film.get("stress") or 0.0)
         film_sf = film.get("sf")
@@ -1127,6 +1468,12 @@ class DesignStudioWidget(QWidget):
             allowable_kn_m = 4.0
             stress_ratio = film_stress_kn_m / allowable_kn_m
 
+        sh_w = getattr(self.ui, f"{prefix}AutoSuperheatComboBox", None)
+        import i18n
+        material_name = i18n.to_zh(sh_w.currentText()) if sh_w is not None else ""
+        thermal_info = gas.get("thermal") or {}
+        eff_superheat = float(thermal_info.get("superheat_k", inp.superheat_k or 0.0))
+
         self.view3d.set_data({
             "title": title,
             "shape": shape,
@@ -1135,6 +1482,9 @@ class DesignStudioWidget(QWidget):
             "aoa_deg": aoa_deg,
             "aux_ratio": inp.aux_ratio,
             "volume": geometry["volume"],
+            "material_name": material_name,
+            "film_alpha_solar": getattr(inp, "film_alpha_solar", 0.22),
+            "superheat_k": eff_superheat,
             "fill_used": gas.get("fill_fraction", gas["initial_gas_volume"] / max(geometry["volume"], 1e-9)),
             "overpressure_pa": (film.get("operating_kpa") or 0.0) * 1000.0,
             "hydrostatic_head_pa": (film.get("hydrostatic_head_kpa") or 0.0) * 1000.0,
@@ -1146,7 +1496,7 @@ class DesignStudioWidget(QWidget):
             "stress_ratio": stress_ratio,
             "verdict_level": verdict_level,
             "verdict_short": verdict_short,
-            "health_score": analysis["score"],
+            "margin_text": margin_text,
             "net_buoyancy_kgf": kn_to_kg(w_mean["net_buoyancy"]) if w_mean["flyable"] else 0.0,
             "drag_kgf": (w_mean["tension"] * math.cos(math.radians(w_mean["top_angle_deg"])) * 101.97) if w_mean["flyable"] else 0.0,
             "aero_lift_kgf": kn_to_kg(work["aero_lift"]),
@@ -1169,6 +1519,13 @@ class DesignStudioWidget(QWidget):
             },
         })
 
+        # 同步声景体积（气球水泡声 / 飞艇轻引擎声随体积增大逐渐低沉）
+        if hasattr(self, "audio"):
+            if self.view3d.canvas.in_blackhole:
+                self.audio.set_volume_m3(geometry["volume"])
+            else:
+                self.audio.set_scene("sphere" if prefix == "Sphere" else "airship", geometry["volume"])
+
         # 3. 同步 2D 图表与风速敏感性趋势（仅在数据序号变化时重算敏感性曲线）
         panel = getattr(self.ui, f"{prefix}Diagrams", None)
         if panel is not None:
@@ -1178,9 +1535,10 @@ class DesignStudioWidget(QWidget):
             self.volume_2d.set_data(panel.volume.data)
             self.moor_2d.set_data(panel.mooring.data)
 
-        seq = state.get("seq", 0)
-        if self._last_seq.get(prefix) != seq:
-            self._last_seq[prefix] = seq
+        key = (prefix, state.get("seq", 0))
+        if self._trend_key != key and self.analytics_tabs.currentWidget() is self.wind_trend:
+            # 敏感性曲线计算较慢，仅在该页签可见时更新
+            self._trend_key = key
             self.wind_trend.build_from_inputs(inp, res)
 
 

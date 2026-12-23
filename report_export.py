@@ -23,8 +23,9 @@ OPTIONS = (("figures", "包含图表（外形、风廓线、浮力瀑布图、�
            ("sensitivity", "包含风速敏感性分析", True),
            ("appendix", "包含附录（全部输入与结果参数清单、假设与符号）", True),
            ("open_after", "导出完成后自动打开文件", True))
-GROUPS = {"Sphere": ("Banner", "Geometry", "Material", "Load", "Cable", "Result1", "Result2", "Result3"),
-          "AirShip": ("Banner", "Geometry", "Material", "Load", "Cable", "Result1", "Result2", "Result3")}
+GROUPS = {"Sphere": ("Banner", "Geometry", "Material", "Load", "Cable", "Ground", "Result1", "Result2", "Result3"),
+          "AirShip": ("Banner", "Geometry", "TailAero", "Material", "Load", "Cable", "Ground", "Result1", "Result2",
+                      "Result3")}
 PAGES = {"Sphere": "SpherePage", "AirShip": "AirshipPage"}
 FIGURE_SIZES = {"shape": (980, 470), "wind": (960, 480), "budget": (1000, 460), "tether": (1000, 520),
                 "mooring": (1000, 560), "volume": (1000, 460), "sensitivity": (1000, 580), "sweep": (1000, 700),
@@ -222,8 +223,8 @@ VERDICT_HTML_COLORS = {"合格": "#2e7d32", "不合格": "#c62828", "—": "#999
 def preview_html(ctx):
     import report_docx
     report = report_docx.Report(ctx)
-    ok, text = report.overall()
-    color = "#2e7d32" if ok else "#c62828"
+    state, text = report.overall()
+    color = {"ok": "#2e7d32", "pending": "#ef6c00", "fail": "#c62828"}[state]
     rows = ""
     for name, value, requirement, verdict in report.key_indicators():
         verdict_color = VERDICT_HTML_COLORS.get(verdict, "#ef6c00")
@@ -270,7 +271,7 @@ def input_groups(ui, prefix):
             continue
         items = extract_data_from_groupbox(box)
         if items:
-            groups.append((box.title(), items))
+            groups.append((box.title() or box.property("_title") or "", items))
     return groups
 
 

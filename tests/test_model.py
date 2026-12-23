@@ -7,7 +7,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import aerostat_wind as aw  # noqa: E402
 from aerostat_model import (CableSpec, DesignInputs, MooringSpec, Requirements, RopeStage, analyze,  # noqa: E402
-                            anchor_line_tensions, hull_aero_areas, staged_rope_loads)
+                            anchor_line_tensions, height_regulation_notes, hull_aero_areas, overall_status,
+                            staged_rope_loads)
 from aerostat_physics import (KELVIN, LAPSE_RATE, R_AIR_KPA, calculate_buoyant_lift,  # noqa: E402
                               gas_cell_lift, kg_to_kn)
 from Airship import Airship  # noqa: E402
@@ -817,6 +818,35 @@ class Phase2StructuralBridleVivTests(unittest.TestCase):
         self.assertAlmostEqual(with_head["stress"], base["top_stress"], places=9)
         self.assertLess(with_head["sf"], base["sf"])
 
+    def test_overall_status_is_not_ok_with_unchecked_or_mooring_failure(self):
+        res = analyze(sphere_inputs(cable=CableSpec(diameter_m=0.008, unit_weight_kg_m=0.04, breaking_force_kn=200.0)))
+        status = overall_status(res)
+        self.assertEqual(status["state"], "pending")
+        self.assertIn("未校核膜材强度", status["unchecked"])
+        res["mooring"] = {"failures": ["锚泊主绳数量少于 3 根"], "stages": [], "mode": "sphere"}
+        status = overall_status(res)
+        self.assertEqual(status["state"], "fail")
+        self.assertIn("锚泊工况：锚泊主绳数量少于 3 根", status["failures"])
+
+    def test_strength_uses_max_lift_while_flight_uses_min_lift(self):
+        cable = CableSpec(diameter_m=0.008, unit_weight_kg_m=0.04, breaking_force_kn=200.0)
+
+        def run(**kwargs):
+            return analyze(sphere_inputs(cable=cable, **kwargs))
+
+        cool, hot = run(fill_fraction=0.8), run(fill_fraction=0.8, superheat_k=25.0)
+        self.assertAlmostEqual(hot["static_net_kg"], cool["static_net_kg"], places=6)
+        self.assertGreater(hot["work"]["peak_tension"], cool["work"]["peak_tension"])
+        leaked = run(fill_fraction=0.8, leakage_rate=0.003, stay_days=30.0)
+        self.assertLess(leaked["static_net_kg"], cool["static_net_kg"])
+        self.assertAlmostEqual(leaked["work"]["peak_tension"], cool["work"]["peak_tension"], places=6)
+
+    def test_height_regulation_notes(self):
+        self.assertEqual(height_regulation_notes(40.0, 10.0, 500.0, False), [])
+        self.assertEqual(height_regulation_notes(200.0, 1.5, 1.8, False), [])
+        self.assertEqual(height_regulation_notes(100.0, 10.0, 500.0, True), [])
+        self.assertEqual(len(height_regulation_notes(200.0, 10.0, 500.0, False)), 2)
+
     def test_airship_hull_bending_and_wrinkle_check(self):
         ship = Airship(32.0, 0.25, 0.3, 32, 40)
         vol, surf = ship.calculate_volume(), ship.calculate_surface_area()
@@ -835,6 +865,7 @@ class Phase2StructuralBridleVivTests(unittest.TestCase):
         self.assertIsNotNone(ok_res["bending"])
         self.assertGreater(ok_res["bending"]["m_max_knm"], 0.0)
         self.assertGreater(ok_res["bending"]["wrinkle_sf"], 1.5)
+        self.assertAlmostEqual(ok_res["bending"]["m_crit_knm"], 0.5 * math.pi * 0.8 * ship.b ** 3, places=6)
         self.assertTrue(low_p_res["bending"]["wrinkled"])
         self.assertTrue(any("起皱" in f for f in low_p_res["failures"]))
 

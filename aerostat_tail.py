@@ -124,49 +124,24 @@ def stability_assessment(moment_ratio, span_to_diameter, aoa_deg, stall_deg=15.0
                          tethered=False, sm_ratio=None):
     """给出静稳定性与尾翼展弦布置的工程评定。
 
-    - 自由飞飞艇（tethered=False）：绕重心 0.45L 校核，尾翼/Munk 力矩比门槛为 0.80 / 1.10 / 1.85；
-    - 系留飞艇（tethered=True）：绕实际系留拉点 x_tether 校核，同时检查气动中性点裕度 SM = X_np - x_tether；
-      受主系留缆风标约束辅助，绕系留点力矩比门槛为 0.55 / 0.72 / 1.65，且要求 SM ≥ 0.08L（SM < 0.03L 判失稳）。
+    自由飞绕艇心 0.45L、系留飞艇绕系留拉点校核，判据相同：力矩比 = 尾翼恢复力矩 / Munk 失稳力矩，
+    < 1.0 静不稳定（等价于中性点裕度 SM < 0），1.0～1.1 偏弱，1.1～1.85 良好，> 1.85 充裕。
     """
-    if tethered:
-        sm = 0.10 if sm_ratio is None else float(sm_ratio)
-        if moment_ratio < 0.52 or sm < 0.02:
-            grade = "静不稳定"
-            level = "bad"
-            advice = (f"系留风标恢复力矩不足（力矩比 {moment_ratio:.2f} < 0.52 或中性点裕度 SM={sm:+.2f}L < 0.02L），"
-                      "易摆头失稳，建议前移系留拉点、增大尾翼面积或后移尾翼")
-        elif moment_ratio < 0.68 or sm < 0.06:
-            grade = "临界偏弱"
-            level = "warn"
-            advice = (f"系留静稳定裕度偏弱（力矩比 {moment_ratio:.2f}，SM={sm:+.2f}L），"
-                      "阵风下易晃动，建议适当增大尾翼或微调拉点位置")
-        elif moment_ratio <= 1.65:
-            grade = "稳定良好"
-            level = "ok"
-            advice = (f"系留风标稳定性良好（绕系留点力矩比 {moment_ratio:.2f}，中性点裕度 SM={sm:+.2f}L），"
-                      "风标恢复力矩与尾翼阻力均衡")
-        else:
-            grade = "裕度充裕"
-            level = "ok"
-            advice = (f"系留静稳定裕度充裕（绕系留点力矩比 {moment_ratio:.2f}，SM={sm:+.2f}L），"
-                      "如阻力偏大可适度缩减尾翼面积")
+    sm_text = "" if sm_ratio is None else f"，SM={float(sm_ratio):+.2f}L"
+    pivot = "绕系留拉点" if tethered else "绕艇心"
+    summary = f"{pivot}力矩比 {moment_ratio:.2f}{sm_text}"
+    if moment_ratio < 1.0:
+        grade, level = "静不稳定", "bad"
+        advice = f"尾翼恢复力矩小于 Munk 失稳力矩（{summary}），易摆头失稳，建议增大尾翼面积、后移尾翼或前移系留拉点"
+    elif moment_ratio < 1.10:
+        grade, level = "临界偏弱", "warn"
+        advice = f"静稳定裕度偏弱（{summary}），阵风下易晃动，建议适当增大尾翼"
+    elif moment_ratio <= 1.85:
+        grade, level = "稳定良好", "ok"
+        advice = f"静稳定性良好（{summary}），尾翼恢复力矩与阻力代价均衡"
     else:
-        if moment_ratio < 0.80:
-            grade = "静不稳定"
-            level = "bad"
-            advice = "尾翼恢复力矩不足（<0.8），易摆头失稳，建议增大尾翼面积、后移尾翼或提高展弦比"
-        elif moment_ratio < 1.10:
-            grade = "临界偏弱"
-            level = "warn"
-            advice = "恢复力矩接近 Munk 失稳力矩（0.8~1.1），阵风或大攻角下易晃动，建议适当增大尾翼"
-        elif moment_ratio <= 1.85:
-            grade = "稳定良好"
-            level = "ok"
-            advice = "尾翼/Munk 力矩比处于理想区间（1.1~1.85），风标稳定性和阻力代价均衡"
-        else:
-            grade = "裕度充裕"
-            level = "ok"
-            advice = "静稳定裕度很充足（>1.85），如阻力偏大可适度缩减尾翼面积"
+        grade, level = "裕度充裕", "ok"
+        advice = f"静稳定裕度充裕（{summary}），如阻力偏大可适度缩减尾翼面积"
 
     if span_to_diameter < 0.25:
         span_note = "翼展偏短（<0.25D），易受艇身尾流遮挡"
@@ -190,8 +165,7 @@ def recommend_fin_area_ratio(volume, length, diameter, fin_count=4, aspect_ratio
                              fin_pos_ratio=None):
     """基于 V^(2/3) 特征面积智能反算尾翼总平面面积比 S_plan / V^(2/3)。
 
-    目标：使尾翼恢复力矩 / Munk 失稳力矩达到 target_moment_ratio（默认 1.25，稳定良好且阻力克制），
-    并保证单片翼展 b_f / D 不低于 0.42（避免被艇身尾流严重遮挡），限幅于 [0.16, 0.45]。
+    目标：使尾翼恢复力矩 / Munk 失稳力矩达到 target_moment_ratio（默认 1.25），受翼展、根弦与面积比上限约束。
     """
     if volume <= 0 or length <= 0 or diameter <= 0:
         return 0.22
@@ -220,7 +194,7 @@ def recommend_fin_area_ratio(volume, length, diameter, fin_count=4, aspect_ratio
         fin_moment = cl_fin * (0.5 * planform) * lever
         return fin_moment / munk_moment if munk_moment > 0 else target_moment_ratio, span / diameter
 
-    lo, hi = 0.15, 0.70
+    lo, hi = 0.15, 1.2
     for _ in range(30):
         mid = 0.5 * (lo + hi)
         rm, _ = _moment_ratio_for(mid)
@@ -229,14 +203,14 @@ def recommend_fin_area_ratio(volume, length, diameter, fin_count=4, aspect_ratio
         else:
             hi = mid
     ratio = 0.5 * (lo + hi)
-    # 系留飞艇受主系留缆静稳恢复力矩辅助，工程合理特征面积比包络为 [0.24, 0.38]，
-    # 单片外伸翼展 b_f ∈ [0.25D, 0.42D]，根弦 c_r ≤ 0.16L（防止粗短艇型 D/L≥0.28 选出过巨尾翼）
+    # 几何上限：单片外伸翼展 b_f ≤ 0.55D（翼根刚度与地面净空）、平均根弦 c_r ≤ 0.25L，面积比 ≤ 1.0；
+    # 上限过小会使自动尾翼达不到静稳定（力矩比 < 1）且无法俯仰配平
     ar = max(aspect_ratio, 0.05)
     min_plan_span = fin_count * ((0.25 * diameter) ** 2) / ar
-    max_plan_span = fin_count * ((0.42 * diameter) ** 2) / ar
-    max_chord_avg = 0.16 * length * (1.0 + taper) / 2.0
+    max_plan_span = fin_count * ((0.55 * diameter) ** 2) / ar
+    max_chord_avg = 0.25 * length * (1.0 + taper) / 2.0
     max_plan_chord = fin_count * ar * (max_chord_avg ** 2)
-    upper_ratio = min(0.38, max_plan_span / ref, max_plan_chord / ref)
+    upper_ratio = min(1.0, max_plan_span / ref, max_plan_chord / ref)
     lower_ratio = max(0.24, min(min_plan_span / ref, 0.32))
     return min(max(ratio, lower_ratio), max(upper_ratio, lower_ratio))
 
@@ -332,14 +306,10 @@ def design_tail(volume, length, diameter, hull_surface, tail_wetted_area, fin_co
     munk_moment = MUNK_VISCOUS_FACTOR * 2.0 * (k2 - k1) * volume
     moment_ratio = fin_moment / munk_moment if munk_moment > 0 else 0.0
     cm_alpha = (munk_moment - fin_moment) / (ref * length) if (ref > 0 and length > 0) else 0.0
-    # 气动焦点相对鼻端位置 X_np / L 与静稳定裕度 SM = (X_np - x_pivot) / L
-    x_ac_fin_ratio = min(max(pivot_ratio + lever / max(length, 1e-6), 0.5), 0.98)
+    # 气动焦点与静稳定裕度由同一组力矩给出：SM = (尾翼力矩 − Munk 力矩) / (总法向力斜率 · L) = (X_np − x_pivot) / L
     cl_total_slope = cl_fin * effective_area + 2.0 * (k2 - k1) * section
-    x_np_ratio = (
-        (2.0 * (k2 - k1) * section * 0.25 + cl_fin * effective_area * x_ac_fin_ratio) / cl_total_slope
-        if cl_total_slope > 1e-9 else pivot_ratio
-    )
-    sm_ratio = x_np_ratio - pivot_ratio
+    sm_ratio = (fin_moment - munk_moment) / (cl_total_slope * length) if cl_total_slope * length > 1e-9 else 0.0
+    x_np_ratio = pivot_ratio + sm_ratio
     span_to_d = span / diameter if diameter > 0 else 0.0
     assess = stability_assessment(
         moment_ratio, span_to_d, aoa_deg, stall_deg=stall_deg,
@@ -518,8 +488,8 @@ def tail_mass_and_trim(tail, a1, a2, film_unit_weight, structure_mode="气囊式
 
 
 def hull_bending_capacity(overpressure_kpa, radius_m):
-    """充气囊体临界抗弯力矩 M_crit ≈ π·Δp·R³（kN·m），体现径长比越大（R越大）的抗弯优势。"""
-    return math.pi * max(overpressure_kpa, 0.0) * (max(radius_m, 0.0) ** 3)
+    """充气囊体起皱起始弯矩 M_w = π·Δp·R³/2（kN·m）；完全折弯（压溃）弯矩 π·Δp·R³ 为其 2 倍。"""
+    return 0.5 * math.pi * max(overpressure_kpa, 0.0) * (max(radius_m, 0.0) ** 3)
 
 
 def hull_bending_moment_analysis(length, max_radius, overpressure_kpa, net_lift_kn, peak_tension_kn,
@@ -530,7 +500,7 @@ def hull_bending_moment_analysis(length, max_radius, overpressure_kpa, net_lift_
 
     将主艇身毛浮力与气动升力按回转体截面面积分布（近似 sin²(πx/L)）沿轴向分布，
     与主系留拉点集中向下拉力、设备载荷、尾翼自重、充氦尾翼向上浮力、头锥自重进行竖向与力矩静力平衡，
-    沿轴向积分得到剪力 V(x) 与弯矩 M(x)，并与临界起皱抗弯承载力 M_crit = π·Δp·R³ 比较。
+    沿轴向积分得到剪力 V(x) 与弯矩 M(x)，并与起皱起始弯矩 M_crit = π·Δp·R³/2 比较。
     """
     L = max(float(length), 1e-6)
     R = max(float(max_radius), 1e-6)
@@ -611,64 +581,85 @@ def hull_bending_moment_analysis(length, max_radius, overpressure_kpa, net_lift_
     }
 
 
+MOORED_AOA_DEG = 5.0        # 锚泊塔头锥系留时的艇身姿态角假设（姿态由锚泊约束决定，不按系留配平反算）
+
+
 def solve_trim_aoa(volume, length, diameter, x_cb, x_tether, net_lift_kn, q_kpa, drag_kn,
                    fin_cl_eff_area, lever, munk_vol_factor,
                    viscous_factor=MUNK_VISCOUS_FACTOR, total_weight_kn=0.0, z_cg_m=None, stall_deg=15.0):
-    """由系留拉点位置 x_tether 与浮心 x_cb 偏移、重力摆复原力矩及气动力矩自动反算平衡配平攻角 α（°）。
-
-    力矩平衡（抬头为正）：
-        M_tether(α) + M_pendulum(α) + M_munk(α) - M_fin(α) = 0
-    其中 M_munk 按有粘修正因子 viscous_factor（默认 0.60）与静稳定性校核保持同口径；
-    M_pendulum = -W_total · z_cg · sin(α) 反映重心低于浮心产生的纵向重力摆静稳恢复力矩。
-    在 [-2°, 14°] 范围内二分求解，保证稳定收敛。
-    """
+    """配平攻角 α（°），参数含义见 find_trim_aoa；无稳定配平点时返回发散方向的适用范围边界。"""
     if q_kpa <= 1e-6 or length <= 1e-6:
         return 5.0
-    z_tether = 0.5 * diameter
+    return find_trim_aoa(diameter, x_cb, x_tether, net_lift_kn, q_kpa, drag_kn, fin_cl_eff_area, lever,
+                         munk_vol_factor, viscous_factor, total_weight_kn, z_cg_m, stall_deg)[0]
+
+
+def find_trim_aoa(diameter, x_cb, x_tether, net_lift_kn, q_kpa, drag_kn, fin_cl_eff_area, lever, munk_vol_factor,
+                  viscous_factor=MUNK_VISCOUS_FACTOR, total_weight_kn=0.0, z_cg_m=None, stall_deg=15.0,
+                  aero=None, z_tether=None):
+    """由系留拉点与浮心偏移、重力摆复原力矩及气动力矩反算稳定配平攻角，返回 (α°, 是否存在稳定配平点)。
+
+    对浮心取矩（抬头为正）：
+        M_tether(α) + M_pendulum(α) + M_munk(α) - M_fin(α) = 0
+    缆绳拉力竖向分量 V = 静净浮力 + 气动升力(α)，水平分量 H = 阻力(α)；aero(α°) 返回 (升力 kN, 阻力 kN)，
+    缺省按无气动升力、阻力恒为 drag_kn 计。lever 为尾翼气动中心到浮心的距离。
+    z_tether 为缆绳汇交点在艇身轴线下方的距离（m），缺省 0.5·diameter（直接连在艇腹）。
+    M_munk 按有粘修正因子 viscous_factor（默认 0.60）与静稳定性校核保持同口径。
+    只接受力矩随 α 下降的（稳定）平衡点，搜索范围为尾翼失速角 ±stall_deg。
+    """
+    z_tether = 0.5 * diameter if z_tether is None else max(float(z_tether), 0.0)
     dx = x_tether - x_cb
-    t_vert = max(net_lift_kn, 0.1)
-    t_horiz = max(drag_kn, 0.0)
-    stall_rad = math.radians(max(float(stall_deg), 5.0))
     z_cg = (0.22 * diameter) if z_cg_m is None else max(float(z_cg_m), 0.0)
     w_kn = max(float(total_weight_kn or 0.0), 0.0)
     munk_eff = float(munk_vol_factor) * float(viscous_factor)
+    limit = max(float(stall_deg), 5.0)
 
     def residual(aoa_deg):
         a = math.radians(aoa_deg)
-        # 缆绳在腹下(z_tether>0)向后拉(t_horiz>0)产生抬头正力矩；拉点在浮心后方(dx>0)往下拉(t_vert>0)也产生抬头正力矩
-        m_tether = t_horiz * (z_tether * math.cos(a) - dx * math.sin(a)) + t_vert * (dx * math.cos(a) - z_tether * math.sin(a))
+        lift, drag = aero(aoa_deg) if aero is not None else (0.0, drag_kn)
+        t_vert = max(net_lift_kn + lift, 0.0)
+        t_horiz = max(drag, 0.0)
+        # 缆绳在腹下向前（逆风）下方拉：水平分量产生抬头力矩；拉点在浮心后方(dx>0)时竖向分量也产生抬头力矩
+        m_tether = (t_horiz * (z_tether * math.cos(a) + dx * math.sin(a))
+                    + t_vert * (dx * math.cos(a) - z_tether * math.sin(a)))
         m_pend = -w_kn * z_cg * math.sin(a)
         m_munk = munk_eff * q_kpa * math.sin(a) * math.cos(a)
-        a_eff = min(max(a, -stall_rad), stall_rad)
-        m_fin = fin_cl_eff_area * q_kpa * lever * math.sin(a_eff)
+        m_fin = fin_cl_eff_area * q_kpa * lever * math.sin(a)
         return m_tether + m_pend + m_munk - m_fin
 
-    lo, hi = -2.0, 14.0
-    if residual(lo) <= 0:
-        return lo
-    if residual(hi) >= 0:
-        return hi
-    for _ in range(22):
-        mid = 0.5 * (lo + hi)
-        if residual(mid) > 0:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
+    steps = int(math.ceil(2.0 * limit))
+    grid = [-limit + 2.0 * limit * i / steps for i in range(steps + 1)]
+    values = [residual(a) for a in grid]
+    roots = []
+    for i in range(steps):
+        if values[i] >= 0.0 > values[i + 1]:
+            lo, hi = grid[i], grid[i + 1]
+            for _ in range(24):
+                mid = 0.5 * (lo + hi)
+                if residual(mid) >= 0.0:
+                    lo = mid
+                else:
+                    hi = mid
+            roots.append(0.5 * (lo + hi))
+    if roots:
+        return min(roots, key=abs), True
+    return (limit if values[-1] > 0.0 else -limit), False
 
 
 def make_airship_aero_callback(volume, length, diameter, x_cb, x_tether, hull_axial_area, tail_dict,
-                               total_weight_kn=0.0, manual_aoa_deg=None, manual_cl=None, manual_k=None):
+                               total_weight_kn=0.0, manual_aoa_deg=None, manual_cl=None, manual_k=None, z_tether=None):
     """构造无副作用的飞艇实时气动回调 aero_at_q(q_kpa, net_lift_kn) -> (drag_area, lift_area, aoa_deg)。
 
     用于在工作风、生存风、锚泊风、最大允许风速搜索和协同选型中随动压实时重算配平攻角与升阻力。
+    附带 aero_at_q.trimmed(q_kpa, net_lift_kn)（是否存在稳定配平点）与 aero_at_q.moored()（锚泊姿态气动）。
     """
     profile_area = float(tail_dict["profile_area"])
     axial0 = float(hull_axial_area) + profile_area
     cl_fin = float(tail_dict["cl_fin"])
     eff_area = float(tail_dict["effective_area"])
     fin_cl_eff = cl_fin * eff_area
-    lever = float(tail_dict["lever"])
+    # tail_dict 的力臂按系留拉点计，配平对浮心取矩
+    lever = max(float(tail_dict["lever"]) + x_tether - x_cb, 0.0)
     stall_deg = float(tail_dict.get("stall_deg", 15.0))
     stall_rad = math.radians(stall_deg)
     k1, k2 = float(tail_dict["k1"]), float(tail_dict["k2"])
@@ -677,24 +668,12 @@ def make_airship_aero_callback(volume, length, diameter, x_cb, x_tether, hull_ax
     section = HULL_SEPARATION_SECTION * math.pi / 4.0 * diameter * diameter
     ref_v23 = volume ** (2.0 / 3.0) if volume > 0 else 0.0
 
-    def aero_at_q(q_kpa, net_lift_kn):
-        if manual_aoa_deg is not None:
-            aoa = float(manual_aoa_deg)
-        elif q_kpa <= 1e-6:
-            aoa = 0.0
-        else:
-            aoa = solve_trim_aoa(
-                volume, length, diameter, x_cb, x_tether, net_lift_kn, q_kpa,
-                axial0 * q_kpa, fin_cl_eff, lever, munk_vol,
-                viscous_factor=MUNK_VISCOUS_FACTOR, total_weight_kn=total_weight_kn, stall_deg=stall_deg,
-            )
+    def areas(aoa):
         if manual_cl is not None or manual_k is not None:
             cl_a = 1.2 if manual_cl is None else float(manual_cl)
             k_i = 0.4 if manual_k is None else float(manual_k)
             cl = cl_a * math.radians(aoa)
-            lift_area = cl * ref_v23
-            drag_extra = k_i * cl * cl * ref_v23
-            return axial0 + drag_extra, lift_area, aoa
+            return axial0 + k_i * cl * cl * ref_v23, cl * ref_v23
         sign = -1.0 if aoa < 0.0 else 1.0
         alpha = math.radians(abs(aoa))
         fin_normal = fin_cl_eff * min(alpha, stall_rad)
@@ -703,8 +682,32 @@ def make_airship_aero_callback(volume, length, diameter, x_cb, x_tether, hull_ax
         normal = fin_normal + hull_pot + hull_cf
         lift_area = sign * (normal * math.cos(alpha) - axial0 * math.sin(alpha))
         drag_extra = axial0 * (math.cos(alpha) - 1.0) + normal * math.sin(alpha)
-        return max(axial0 + drag_extra, 0.0), lift_area, aoa
+        return max(axial0 + drag_extra, 0.0), lift_area
 
+    def trim(q_kpa, net_lift_kn):
+        if manual_aoa_deg is not None:
+            return float(manual_aoa_deg), True
+        if q_kpa <= 1e-6 or length <= 1e-6:
+            return 0.0, True
+
+        def forces(aoa):
+            drag_area, lift_area = areas(aoa)
+            return lift_area * q_kpa, drag_area * q_kpa
+
+        return find_trim_aoa(diameter, x_cb, x_tether, net_lift_kn, q_kpa, axial0 * q_kpa, fin_cl_eff, lever,
+                             munk_vol, viscous_factor=MUNK_VISCOUS_FACTOR, total_weight_kn=total_weight_kn,
+                             stall_deg=stall_deg, aero=forces, z_tether=z_tether)
+
+    def aero_at_q(q_kpa, net_lift_kn):
+        aoa = trim(q_kpa, net_lift_kn)[0]
+        return (*areas(aoa), aoa)
+
+    def moored():
+        aoa = MOORED_AOA_DEG if manual_aoa_deg is None else float(manual_aoa_deg)
+        return (*areas(aoa), aoa)
+
+    aero_at_q.trimmed = lambda q_kpa, net_lift_kn: trim(q_kpa, net_lift_kn)[1]
+    aero_at_q.moored = moored
     return aero_at_q
 
 

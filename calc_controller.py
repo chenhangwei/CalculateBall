@@ -9,8 +9,10 @@ import aerostat_cutting
 import aerostat_drag
 import aerostat_tail
 import aerostat_thermal
+import ground_system
 from aerostat_model import (BOTTOM_ANGLE_WARNING_DEG, CableSpec, DesignInputs, MooringSpec, Requirements, RopeStage,
-                            analyze, hull_aero_areas, recommend_aerostat_size, resolve_thermal_state)
+                            analyze, fan_failure, height_regulation_notes, hull_aero_areas, recommend_aerostat_size,
+                            resolve_thermal_state, unchecked_in_case, unchecked_in_mooring)
 from aerostat_physics import (KGF_PER_KN, actual_temperature, aux_ratio_from_fill, calculate_buoyant_lift,
                               calculate_corrected_air_density, kg_to_kn, kn_to_kg, recommend_auxiliary_ratio,
                               recommend_divide_number)
@@ -52,6 +54,13 @@ def _schedule(func):
         timer.timeout.connect(func)
         _timers[func] = timer
     timer.start()
+
+
+def _ctext(w, default=""):
+    if w is None:
+        return default
+    import i18n
+    return i18n.to_zh(w.currentText())
 
 
 def SphereCalculateRealTime():
@@ -236,6 +245,10 @@ def put(prefix, name, text, style=None):
     target = widget(prefix, name)
     if target is None:
         return
+    if isinstance(text, str):
+        import i18n
+        target.setProperty("_zh_text", text)
+        text = i18n.tr(text)
     target.setText(text)
     if hasattr(target, "setCursorPosition"):
         target.setCursorPosition(0)
@@ -348,7 +361,7 @@ def build_rope_system(prefix, radius):
         moor_pull = RopeStage("MoorPullPoint", "锚泊拉点", moor_count,
                               kg_to_kn(number(prefix, "MoorPullRating", 0.0) or 0.0), True)
         stages = [_rope_stage(prefix, name) for name in MOOR_STAGES] + [moor_pull]
-    terrain = widget(prefix, "WindTerrain").currentText()
+    terrain = _ctext(widget(prefix, "WindTerrain"))
     height = number(prefix, "MoorHeight", None)
     if height is None:
         height = max(2.0 * radius, 10.0)
@@ -413,7 +426,7 @@ def resolve_drag(prefix, kind, diameter, length=None, surface=None, volume=None,
     altitude = number(prefix, "Altitude", 100.0)
     height = number(prefix, "TargetHeight", 100.0)
     field_temp = number(prefix, "GroundTemperature", 20.0)
-    work, _ = build_wind(prefix, widget(prefix, "WindTerrain").currentText(), height)
+    work, _ = build_wind(prefix, _ctext(widget(prefix, "WindTerrain")), height)
     speed = work.speed(height)
     z_abs = altitude + height
     density = calculate_corrected_air_density(z_abs, altitude, field_temp)
@@ -449,7 +462,7 @@ def resolve_drag(prefix, kind, diameter, length=None, surface=None, volume=None,
 
 def build_cable_and_requirements(prefix):
     viv_widget = widget(prefix, "CableVivMode")
-    viv_text = viv_widget.currentText() if viv_widget is not None else ""
+    viv_text = _ctext(viv_widget)
     if "VIV" in viv_text:
         viv_mode = "bare_viv"
     elif "导流" in viv_text:
@@ -477,7 +490,7 @@ def build_cable_and_requirements(prefix):
 def common_inputs(prefix, geometry, shape, fixed_mass, drag_area, lift_area, film_unit_weight, max_radius):
     altitude = number(prefix, "Altitude", 100.0)
     height = number(prefix, "TargetHeight", 100.0)
-    terrain = widget(prefix, "WindTerrain").currentText()
+    terrain = _ctext(widget(prefix, "WindTerrain"))
     work, survival = build_wind(prefix, terrain, height)
     cable, requirements = build_cable_and_requirements(prefix)
     gust_text = widget(prefix, "GustFactor").text().strip()
@@ -493,7 +506,7 @@ def common_inputs(prefix, geometry, shape, fixed_mass, drag_area, lift_area, fil
         raise ValueError("气体充盈度应在 0～1 之间")
     tether_stages, mooring = build_rope_system(prefix, max_radius)
     sh_widget = widget(prefix, "AutoSuperheat")
-    sh_text = sh_widget.currentText() if sh_widget is not None else ""
+    sh_text = _ctext(sh_widget)
     auto_superheat = "自动热平衡" in sh_text
     alpha_solar, emissivity_ir, transmittance_solar = 0.22, 0.85, 0.08
     if "银色" in sh_text:
@@ -503,7 +516,7 @@ def common_inputs(prefix, geometry, shape, fixed_mass, drag_area, lift_area, fil
     elif "深色" in sh_text:
         alpha_solar, emissivity_ir, transmittance_solar = 0.60, 0.90, 0.00
     albedo_widget = widget(prefix, "SurfaceAlbedo")
-    albedo_text = albedo_widget.currentText() if albedo_widget is not None else ""
+    albedo_text = _ctext(albedo_widget)
     surface_albedo = aerostat_thermal.SURFACE_ALBEDO_PRESETS.get(albedo_text, 0.20)
     solar_irradiance = number(prefix, "SolarIrradiance", 950.0)
     thermal_wind = number(prefix, "ThermalWind", 0.8)
@@ -512,7 +525,7 @@ def common_inputs(prefix, geometry, shape, fixed_mass, drag_area, lift_area, fil
         aux_geometry=geometry["aux_geometry"], aux_unit_weight=aux_film, fixed_mass=fixed_mass,
         drag_area=drag_area, lift_area=lift_area, altitude=altitude, target_height=height,
         field_temp_c=number(prefix, "GroundTemperature", 20.0), temp_diff_c=number(prefix, "TempDiff", 0.0),
-        gas_type=widget(prefix, "GasType").currentText(), purity=number(prefix, "GasPurity", 99.0),
+        gas_type=_ctext(widget(prefix, "GasType")), purity=number(prefix, "GasPurity", 99.0),
         superheat_k=number(prefix, "GasTemperature", 0.0), aux_ratio=float(ratio_text) if ratio_text.strip() else 0.2,
         fill_fraction=fill_fraction, fill_end_target=fill_end, fill_temp_c=number(prefix, "FillTemperature", None),
         climb_speed=number(prefix, "ClimbSpeed", 1.0),
@@ -523,6 +536,8 @@ def common_inputs(prefix, geometry, shape, fixed_mass, drag_area, lift_area, fil
         film_strength_n5cm=number(prefix, "FilmStrength", 0.0), seam_efficiency=number(prefix, "SeamEfficiency", 0.7),
         overpressure_kpa=(overpressure / 1000.0) if overpressure is not None else None,
         pull_points=0, bridle_v_angle_deg=number(prefix, "BridleAngle", 30.0),
+        pending_notes=height_regulation_notes(height, 2.0 * max_radius, geometry["volume"],
+                                              checked(f"{prefix}EscapeValveCheckBox")),
         load_nonuniformity=number(prefix, "LoadNonUniformity", 1.25),
         pull_point_rating_kn=kg_to_kn(number(prefix, "PullRating", 0.0)),
         tether_stages=tether_stages, mooring=mooring, rope_strength_factor=cable.strength_factor,
@@ -535,7 +550,75 @@ def common_inputs(prefix, geometry, shape, fixed_mass, drag_area, lift_area, fil
         fan_p_max_kpa=(lambda v: None if v is None else v / 1000.0)(number(prefix, "FanPMax", None)),
         bottle_pressure_mpa=number(prefix, "BottlePressure", 14.0),
         fill_loss_pct=number(prefix, "FillLossPct", 5.0),
+        ground=ground_inputs(prefix),
     )
+
+
+def ground_inputs(prefix):
+    def optional(name):
+        return number(prefix, name, None)
+
+    return ground_system.GroundInputs(
+        friction=number(prefix, "GroundFriction", 0.5), sliding_sf=number(prefix, "AnchorSlidingSF", 1.5),
+        uplift_sf=number(prefix, "AnchorUpliftSF", 1.5), anchor_capacity_kgf=optional("AnchorCapacity"),
+        chosen_deadweight_kg=optional("ChosenDeadweight"), winch_sf=number(prefix, "WinchSF", 1.5),
+        brake_sf=number(prefix, "BrakeSF", 1.5), haul_speed=number(prefix, "ClimbSpeed", 1.0),
+        winch_efficiency=number(prefix, "WinchEfficiency", 0.7), drum_ratio=number(prefix, "DrumRatio", 20.0),
+        spare_length_pct=number(prefix, "SpareLength", 10.0), chosen_winch_pull_kgf=optional("ChosenWinchPull"),
+        load_power_w=optional("LoadPower"), supply_voltage=optional("SupplyVoltage"),
+        max_drop_pct=number(prefix, "MaxVoltDrop", 10.0), section_mm2=optional("ConductorSection"),
+        mean_wind_10=optional("MeanWindSpeed"), weibull_k=number(prefix, "WeibullK", 2.0),
+    )
+
+
+def _show_ground(prefix, res):
+    data = res.get("ground")
+    if data is None:
+        return
+    anchor, winch, power, wind = data["anchor"], data["winch"], data["power"], data["availability"]
+    put(prefix, "AnchorDeadweight", f"{anchor['deadweight_kg']:.0f}（控制：{anchor['governing']}）")
+    put(prefix, "AnchorConcrete", fmt(anchor["concrete_m3"], 2))
+    put(prefix, "ScrewAnchorCount", f"{anchor['screw_anchor_count']} 根" if anchor["screw_anchor_count"]
+        else "填单根承载力后给出")
+    moor = data["mooring_anchor"]
+    if moor is None:
+        put(prefix, "MooringAnchorOut", "—")
+    else:
+        screws = f"，或地锚 {moor['screw_anchor_count']} 根" if moor["screw_anchor_count"] else ""
+        mast = f"；塔架水平力 {moor['mast_load_kgf']:.0f} kgf" if moor["mast_load_kgf"] is not None else ""
+        put(prefix, "MooringAnchorOut",
+            f"{moor['count']} 处 × 配重 {moor['deadweight_kg']:.0f} kg{screws}{mast}")
+    put(prefix, "WinchPull", fmt(winch["rated_pull_kgf"], 0))
+    put(prefix, "WinchBrake", fmt(winch["brake_kgf"], 0))
+    put(prefix, "WinchPower", fmt(winch["power_kw"], 2))
+    put(prefix, "DrumSize", f"Ø{winch['drum_diameter_mm']:.0f}×{winch['drum_width_mm']:.0f} mm · "
+                            f"{winch['layers']} 层 · 挡边 Ø{winch['flange_diameter_mm']:.0f} · 容绳 {winch['rope_length_m']:.0f} m")
+    if power is None:
+        for name in ("PowerSection", "PowerElectric", "PowerMass"):
+            put(prefix, name, "—")
+    else:
+        style = STYLE_OK if power["ok"] else STYLE_BAD
+        put(prefix, "PowerSection", "无可行截面" if power["section_mm2"] is None
+            else f"{power['section_mm2']:g}" + ("（自动）" if power["auto"] else ""), style)
+        put(prefix, "PowerElectric", power["message"] if power["current_a"] is None
+            else f"{power['current_a']:.2f} A · 压降 {power['drop_pct']:.1f}% · 线损 {power['loss_w']:.0f} W", style)
+        put(prefix, "PowerMass", "—" if power["mass_kg"] is None
+            else f"{power['mass_kg']:.1f} kg（{power['mass_per_m']:.3f} kg/m）")
+    if wind is None:
+        put(prefix, "Availability", "填场地年平均风速后给出")
+        put(prefix, "StormHours", "—")
+    else:
+        put(prefix, "Availability", f"{wind['days']:.0f} 天（风速 ≤ {wind['limit_v10']:.1f} m/s 的时间占 {wind['fraction']:.1%}）")
+        mooring = "" if wind["hours_over_mooring"] is None else f"，超锚泊风 {wind['hours_over_mooring']:.2g} h/年"
+        put(prefix, "StormHours", f"超生存风 {wind['hours_over_survival']:.2g} h/年{mooring}")
+    dynamics = res.get("dynamics") or {}
+    parts = []
+    for key, name in (("work", "工作风"), ("survival", "生存风")):
+        response = dynamics.get(key)
+        if response:
+            parts.append(f"{name}：周期 {response['period_s']:.1f} s，阻尼比 {response['damping_ratio']:.2f}，"
+                         f"放大 {response['factor']:.2f}")
+    put(prefix, "GustResponse", "；".join(parts) if parts else "无法悬浮，未计算")
 
 
 def leak_ratio_of(inp):
@@ -585,7 +668,10 @@ def _conclusion(result_case, extra_warnings, missing_notes, extra_failures=()):
     failures = list(extra_failures) + list(result_case["failures"])
     if failures:
         return "不合格：" + "；".join(failures), STYLE_BAD
-    notes = list(extra_warnings) + list(result_case["warnings"]) + list(missing_notes)
+    notes = list(extra_warnings) + list(result_case["warnings"])
+    if missing_notes:
+        text = "待完善：" + "；".join(missing_notes)
+        return text + ("（注意：" + "；".join(notes) + "）" if notes else ""), STYLE_WARN
     if notes:
         return "合格（注意：" + "；".join(notes) + "）", STYLE_WARN
     return "合格", STYLE_OK
@@ -645,14 +731,10 @@ def _show_mooring(prefix, moor, req):
         put(prefix, "MoorTaut", "—")
     _put_stages(prefix, moor["stages"], NOSE_STAGES if moor["mode"] == "nose" else MOOR_STAGES)
     pull = moor["pull"]
-    put(prefix, "MoorPullLoad", _text_or_dash(kgf(pull["load"]), 1, empty="未设拉点（③列）"))
-    put(prefix, "MoorPullSF", _text_or_dash(pull["sf"], empty="未设拉点（③列）" if pull["load"] is None else "未输入（③列）"),
+    put(prefix, "MoorPullLoad", _text_or_dash(kgf(pull["load"]), 1, empty="未设拉点（拉点·绳组）"))
+    put(prefix, "MoorPullSF", _text_or_dash(pull["sf"], empty="未设拉点（拉点·绳组）" if pull["load"] is None else "未输入（拉点·绳组）"),
         _sf_style(pull["sf"], req.survival_sf) if pull["sf"] is not None else STYLE_WARN)
-    missing = []
-    if moor["stages"] and all(row["sf"] is None for row in moor["stages"]):
-        missing.append("未输入头锥拉绳/头锥拉点破断力，未校核强度" if moor["mode"] == "nose"
-                       else "未输入锚泊绳/锚泊拉点破断力，未校核强度")
-    text, style = _conclusion(moor, [], missing)
+    text, style = _conclusion(moor, [], unchecked_in_mooring(moor))
     put(prefix, "MoorConclusion", text, style)
     widget(prefix, "MoorConclusion").setToolTip(text)
 
@@ -677,20 +759,30 @@ def show_results(prefix, inp, res, geometry):
     put(prefix, "AuxAirCold", fmt(gas["aux_air_cold"]))
     put(prefix, "AuxFlow", fmt(gas["aux_flow_m3_min"]))
     fan = res.get("ballonet_fan")
-    if fan is not None and fan.get("q_req_m3_h", 0.0) > 0:
+    fan_tip = ""
+    if fan is not None and (fan["q_req_m3_h"] > 0 or fan["fan_ok"] is False):
         cool_q = fan.get("q_req_cooling_m3_h", 0.0)
-        cool_tag = f" / 骤冷 {cool_q:.0f}" if cool_q > 1.0 else ""
+        advice = (f"建议 Pmax ≥ {fan['recommended_p_max_kpa'] * 1000:.0f} Pa，"
+                  f"单台 Qmax ≥ {fan['recommended_q_max_m3_h']:.0f} m³/h")
         if fan.get("q_avail_m3_h") is not None:
-            ok_tag = "满足" if fan.get("fan_ok") else "不足"
-            put(prefix, "FanRecommend",
-                f"{ok_tag} ({fan['q_avail_m3_h']:.0f}/{fan['q_req_m3_h']:.0f} m³/h{cool_tag}, 极限降速 {fan['max_safe_descent_m_s']:.2f} m/s)",
-                STYLE_OK if fan.get("fan_ok") else STYLE_BAD)
+            if fan["q_avail_m3_h"] <= 0:
+                text = f"不足：静压 {fan['p_max_kpa'] * 1000:.0f} ≤ 超压 {fan['operating_kpa'] * 1000:.0f} Pa"
+                reason = "风机最大静压不高于气囊运行超压，吹不进气"
+            else:
+                text = (f"{'满足' if fan['fan_ok'] else '不足'}：出风 {fan['q_avail_m3_h']:.0f} / "
+                        f"需 {fan['q_req_m3_h']:.0f} m³/h")
+                reason = f"最大安全下降速度 {fan['max_safe_descent_m_s']:.2f} m/s"
+            put(prefix, "FanRecommend", text, STYLE_OK if fan["fan_ok"] else STYLE_BAD)
+            fan_tip = (f"{text}\n{reason}\n"
+                       f"需求取下降补气 {fan['q_req_descent_m3_h']:.0f} 与过云骤冷 {cool_q:.0f} m³/h 的较大值\n"
+                       f"运行超压下出风量按 Qmax·√(1 − 超压/Pmax) 估算\n{advice}")
         else:
             put(prefix, "FanRecommend",
                 f"建议 Q≥{fan['recommended_q_max_m3_h']:.0f} m³/h @ P≥{fan['recommended_p_max_kpa'] * 1000:.0f} Pa"
                 + (f"（含骤冷 {cool_q:.0f}）" if cool_q > 1.0 else ""))
     else:
         put(prefix, "FanRecommend", "—")
+    widget(prefix, "FanRecommend").setToolTip(fan_tip)
     thermal = res.get("thermal")
     if thermal is not None:
         put(prefix, "ThermalSummary",
@@ -759,7 +851,7 @@ def show_results(prefix, inp, res, geometry):
     put(prefix, "IncludedAngle", fmt(mean["angle_deg"], 1) if flyable else GROUNDED,
         (STYLE_WARN if flyable and mean["angle_deg"] < BOTTOM_ANGLE_WARNING_DEG else STYLE_OK) if angle_ok else STYLE_BAD)
     cable_sf = work["cable_sf"]
-    put(prefix, "SafetyFactor", _text_or_dash(cable_sf, empty="未输入（④列）"),
+    put(prefix, "SafetyFactor", _text_or_dash(cable_sf, empty="未输入（风场·系留）"),
         _sf_style(cable_sf, req.cable_sf) if cable_sf is not None else STYLE_WARN)
     film = work["film"]
     put(prefix, "ReqOverPressure", fmt(film["required_kpa"] * 1000.0, 1))
@@ -776,10 +868,10 @@ def show_results(prefix, inp, res, geometry):
             STYLE_BAD if w_sf < 1.0 else (STYLE_WARN if w_sf < 1.5 else STYLE_OK))
     else:
         put(prefix, "WrinkleSF", "—")
-    put(prefix, "FilmSF", _text_or_dash(film["sf"], empty="未输入（①列）"),
+    put(prefix, "FilmSF", _text_or_dash(film["sf"], empty="未输入（外形·膜材）"),
         _sf_style(film["sf"], req.film_sf) if film["sf"] is not None else STYLE_WARN)
-    pull_empty = "未设拉点（③列）" if work["pull"]["load"] is None else "未输入（④列）"
-    put(prefix, "PullLoad", _text_or_dash(kgf(work["pull"]["load"]), 1, empty="未设拉点（③列）"))
+    pull_empty = "未设拉点（拉点·绳组）" if work["pull"]["load"] is None else "未输入（拉点·绳组）"
+    put(prefix, "PullLoad", _text_or_dash(kgf(work["pull"]["load"]), 1, empty="未设拉点（拉点·绳组）"))
     put(prefix, "PullSF", _text_or_dash(work["pull"]["sf"], empty=pull_empty),
         _sf_style(work["pull"]["sf"], req.film_sf) if work["pull"]["sf"] is not None else STYLE_WARN)
     asym = work.get("bridle_asym")
@@ -803,9 +895,9 @@ def show_results(prefix, inp, res, geometry):
     put(prefix, "SurvAngle", fmt(s_mean["angle_deg"], 1) if s_mean["flyable"] else GROUNDED,
         STYLE_OK if s_mean["flyable"] else STYLE_WARN)
     s_sf = survival["cable_sf"]
-    put(prefix, "SurvSafetyFactor", _text_or_dash(s_sf, empty="未输入（④列）"),
+    put(prefix, "SurvSafetyFactor", _text_or_dash(s_sf, empty="未输入（风场·系留）"),
         _sf_style(s_sf, req.survival_sf) if s_sf is not None else STYLE_WARN)
-    put(prefix, "SurvFilmSF", _text_or_dash(survival["film"]["sf"], empty="未输入（①列）"),
+    put(prefix, "SurvFilmSF", _text_or_dash(survival["film"]["sf"], empty="未输入（外形·膜材）"),
         _sf_style(survival["film"]["sf"], req.survival_sf) if survival["film"]["sf"] is not None else STYLE_WARN)
     put(prefix, "SurvPullSF", _text_or_dash(survival["pull"]["sf"], empty=pull_empty),
         _sf_style(survival["pull"]["sf"], req.survival_sf) if survival["pull"]["sf"] is not None else STYLE_WARN)
@@ -815,25 +907,29 @@ def show_results(prefix, inp, res, geometry):
         weakest = min(surv_ropes, key=lambda r: r["sf"])
         put(prefix, "SurvRopeSF", f"{weakest['sf']:.2f}（{weakest['label']}）", _sf_style(weakest["sf"], req.survival_sf))
     else:
-        put(prefix, "SurvRopeSF", "未输入（④列破断力）", STYLE_WARN)
+        put(prefix, "SurvRopeSF", "未输入破断力（拉点·绳组）", STYLE_WARN)
     _show_mooring(prefix, res.get("mooring"), req)
+    _show_ground(prefix, res)
 
     gas_notes = list(gas["warnings"]) + rope_topology_notes(prefix)
-    missing = []
-    if work["cable_sf"] is None:
-        missing.append("未校核缆绳强度")
-    if film["sf"] is None:
-        missing.append("未校核膜材强度")
-    text, style = _conclusion(work, gas_notes, missing, gas["alarms"])
+    ground = res.get("ground") or {"failures": [], "pending": []}
+    missing = unchecked_in_case(work) + list(res.get("pending_notes") or []) + ground["pending"]
+    fan_text = fan_failure(res.get("ballonet_fan"))
+    extra = list(gas["alarms"]) + ground["failures"] + ([fan_text] if fan_text else [])
+    text, style = _conclusion(work, gas_notes, missing, extra)
     put(prefix, "Conclusion", text, style)
     widget(prefix, "Conclusion").setToolTip(text)
     surv_failures = list(gas["alarms"]) + list(survival["failures"])
+    surv_missing = unchecked_in_case(survival)
     if surv_failures:
         surv_text, surv_style = "不合格：" + "；".join(surv_failures), STYLE_BAD
         surv_tip = surv_text
     else:
-        surv_text, surv_style = "合格", STYLE_OK
-        surv_tip = "合格（" + "；".join(survival["warnings"]) + "）" if survival["warnings"] else "合格"
+        if surv_missing:
+            surv_text, surv_style = "待完善：" + "；".join(surv_missing), STYLE_WARN
+        else:
+            surv_text, surv_style = "合格", STYLE_OK
+        surv_tip = surv_text + ("（" + "；".join(survival["warnings"]) + "）" if survival["warnings"] else "")
     put(prefix, "SurvConclusion", surv_text, surv_style)
     widget(prefix, "SurvConclusion").setToolTip(surv_tip)
 
@@ -1049,8 +1145,9 @@ def _make_candidate_builder(prefix):
         center_ratio = number(prefix, "CenterRatio", 0.30)
         fin_area_v23 = number(prefix, "FinAreaRatioInput", None)
         hull_prof_w = widget(prefix, "HullProfile")
-        hull_profile = hull_prof_w.currentText() if hull_prof_w is not None else "两段半椭球（通用·系留/飞行）"
+        hull_profile = _ctext(hull_prof_w, "两段半椭球（通用·系留/飞行）")
         tether_pos = number(prefix, "TetherPointPos", 0.40)
+        confluence = number(prefix, "ConfluenceDepth", 0.5)
         aoa_typed = number(prefix, "AoA", None)
         aoa = 5.0 if aoa_typed is None else aoa_typed
         manual_tail_cd = number(prefix, "TailDragCoeff", None)
@@ -1060,17 +1157,17 @@ def _make_candidate_builder(prefix):
         fin_taper = number(prefix, "FinTaperRatio", 0.55)
         fin_sweep = number(prefix, "FinSweepAngle", 42.0)
         fin_airfoil_w = widget(prefix, "FinAirfoil")
-        fin_airfoil = fin_airfoil_w.currentText() if fin_airfoil_w is not None else "NACA 0015"
+        fin_airfoil = _ctext(fin_airfoil_w, "NACA 0015")
         fin_layout_w = widget(prefix, "FinLayout")
-        fin_layout = fin_layout_w.currentText() if fin_layout_w is not None else "十字型 (+)"
+        fin_layout = _ctext(fin_layout_w, "十字型 (+)")
         fin_count = 3.0 if ("倒 Y" in fin_layout or "120" in fin_layout) else 4.0
         fin_struct_w = widget(prefix, "FinStructure")
-        fin_structure = fin_struct_w.currentText() if fin_struct_w is not None else "气囊式（充氦气）"
+        fin_structure = _ctext(fin_struct_w, "气囊式（充氦气）")
         fin_tube_w = widget(prefix, "FinTube")
         tube_map = {t["label"]: t["unit_weight"] for t in aerostat_tail.load_tail_tubes()}
-        fin_tube_wt = tube_map.get(fin_tube_w.currentText() if fin_tube_w is not None else "", 0.073)
+        fin_tube_wt = tube_map.get(_ctext(fin_tube_w), 0.073)
         fin_trim_w = widget(prefix, "FinTrimMode")
-        fin_trim_mode = fin_trim_w.currentText() if fin_trim_w is not None else "设备前移配平（不加死重）"
+        fin_trim_mode = _ctext(fin_trim_w, "设备前移配平（不加死重）")
         fin_ballast_pos = number(prefix, "FinBallastPos", 0.10)
         fin_skin_wt = number(prefix, "FinSkinUnitWeight", 0.05)
         fin_pos_ratio = number(prefix, "FinPos", None)
@@ -1110,7 +1207,7 @@ def _make_candidate_builder(prefix):
             aero_cb = aerostat_tail.make_airship_aero_callback(
                 vol, size, d, sh.buoyancy_center(), tether_pos * size, cd * windw, t_res,
                 total_weight_kn=kg_to_kn(fixed_m), manual_aoa_deg=aoa_typed,
-                manual_cl=manual_cl, manual_k=manual_k,
+                manual_cl=manual_cl, manual_k=manual_k, z_tether=confluence * d,
             )
             mem_prof = None if "两段半椭球" in sh.profile else (sh.radius_at, -sh.a1, sh.a2)
             t_inp = dataclasses.replace(
@@ -1272,6 +1369,12 @@ def _apply_sizing_record(prefix, rec):
                 w.setText(val)
                 w.blockSignals(False)
 
+    cable_source = widget(prefix, "CableSource")
+    if cable is not None and cable_source is not None:
+        cable_source.setText(f"{cable.label}（缆绳库，协同选型匹配）")
+    film_source = widget(prefix, "FilmSource")
+    if film is not None and film_source is not None:
+        film_source.setText(f"{film.label}（膜材库，协同选型匹配）")
     calc()
 
 
@@ -1347,7 +1450,7 @@ def _bind_tail_mode_controls():
         return
 
     def _sync():
-        s = struct_w.currentText()
+        s = _ctext(struct_w)
         is_frame = s == "框架式（骨架+蒙皮）"
         is_ideal = s == "理想抵消（不计入总重）"
         if tube_w is not None:
@@ -1357,7 +1460,7 @@ def _bind_tail_mode_controls():
         if trim_w is not None:
             trim_w.setEnabled(not is_ideal)
         if ballast_w is not None and trim_w is not None:
-            ballast_w.setEnabled((not is_ideal) and trim_w.currentText() == "前部配重（计入总重）")
+            ballast_w.setEnabled((not is_ideal) and _ctext(trim_w) == "前部配重（计入总重）")
 
     struct_w.currentTextChanged.connect(_sync)
     if trim_w is not None:
@@ -1396,7 +1499,7 @@ def _drag_env(prefix):
     altitude = number(prefix, "Altitude", 100.0)
     height = number(prefix, "TargetHeight", 100.0)
     field_temp = number(prefix, "GroundTemperature", 20.0)
-    work, _ = build_wind(prefix, widget(prefix, "WindTerrain").currentText(), height)
+    work, _ = build_wind(prefix, _ctext(widget(prefix, "WindTerrain")), height)
     speed = work.speed(height)
     z_abs = altitude + height
     density = calculate_corrected_air_density(z_abs, altitude, field_temp)
@@ -1604,8 +1707,9 @@ def AirShipCalculate():
         payload_total = customer + other + accessories + ropes
         fin_area_v23 = number(prefix, "FinAreaRatioInput", None)
         hull_prof_w = widget(prefix, "HullProfile")
-        hull_profile = hull_prof_w.currentText() if hull_prof_w is not None else "两段半椭球（通用·系留/飞行）"
+        hull_profile = _ctext(hull_prof_w, "两段半椭球（通用·系留/飞行）")
         tether_pos = number(prefix, "TetherPointPos", 0.40)
+        confluence = number(prefix, "ConfluenceDepth", 0.5)
         aoa_typed = number(prefix, "AoA", None)
         aoa = 5.0 if aoa_typed is None else aoa_typed
         manual_tail_cd = number(prefix, "TailDragCoeff", None)
@@ -1615,18 +1719,18 @@ def AirShipCalculate():
         fin_taper = number(prefix, "FinTaperRatio", 0.55)
         fin_sweep = number(prefix, "FinSweepAngle", 42.0)
         fin_airfoil_w = widget(prefix, "FinAirfoil")
-        fin_airfoil = fin_airfoil_w.currentText() if fin_airfoil_w is not None else "NACA 0015"
+        fin_airfoil = _ctext(fin_airfoil_w, "NACA 0015")
         fin_layout_w = widget(prefix, "FinLayout")
-        fin_layout = fin_layout_w.currentText() if fin_layout_w is not None else "十字型 (+)"
+        fin_layout = _ctext(fin_layout_w, "十字型 (+)")
         fin_count = 3.0 if ("倒 Y" in fin_layout or "120" in fin_layout) else 4.0
         put(prefix, "FinCount", str(int(fin_count)))
         fin_struct_w = widget(prefix, "FinStructure")
-        fin_structure = fin_struct_w.currentText() if fin_struct_w is not None else "气囊式（充氦气）"
+        fin_structure = _ctext(fin_struct_w, "气囊式（充氦气）")
         fin_tube_w = widget(prefix, "FinTube")
         tube_map = {t["label"]: t["unit_weight"] for t in aerostat_tail.load_tail_tubes()}
-        fin_tube_wt = tube_map.get(fin_tube_w.currentText() if fin_tube_w is not None else "", 0.073)
+        fin_tube_wt = tube_map.get(_ctext(fin_tube_w), 0.073)
         fin_trim_w = widget(prefix, "FinTrimMode")
-        fin_trim_mode = fin_trim_w.currentText() if fin_trim_w is not None else "设备前移配平（不加死重）"
+        fin_trim_mode = _ctext(fin_trim_w, "设备前移配平（不加死重）")
         fin_ballast_pos = number(prefix, "FinBallastPos", 0.10)
         fin_skin_wt = number(prefix, "FinSkinUnitWeight", 0.05)
         fin_pos_ratio = number(prefix, "FinPos", None)
@@ -1666,7 +1770,7 @@ def AirShipCalculate():
                 aero_cb = aerostat_tail.make_airship_aero_callback(
                     vol, L, d, sh.buoyancy_center(), tether_pos * L, cd * windw, t_res,
                     total_weight_kn=kg_to_kn(fixed_m), manual_aoa_deg=aoa_typed,
-                    manual_cl=manual_cl, manual_k=manual_k,
+                    manual_cl=manual_cl, manual_k=manual_k, z_tether=confluence * d,
                 )
                 mem_prof = None if "两段半椭球" in sh.profile else (sh.radius_at, -sh.a1, sh.a2)
                 t_inp = dataclasses.replace(
@@ -1710,7 +1814,7 @@ def AirShipCalculate():
         hull_cd = resolve_drag(prefix, "airship", diameter, length, surface, volume, windward)
         env = drag_report(prefix)
         unit_lift_est = calculate_buoyant_lift(
-            1.0, number(prefix, "Altitude", 100.0), widget(prefix, "GasType").currentText(),
+            1.0, number(prefix, "Altitude", 100.0), _ctext(widget(prefix, "GasType")),
             number(prefix, "GroundTemperature", 20.0), 0.0, number(prefix, "GasPurity", 99.0),
         )
         # 若配平攻角留空，则结合系留拉点位置与含充氦尾翼合成浮心偏移自动反算平衡攻角
@@ -1736,14 +1840,11 @@ def AirShipCalculate():
             q_kpa = 0.5 * env["density"] * (env["speed"] ** 2) / 1000.0
             est_mass = film_mass + payload_total + tm["total_added_mass"]
             est_lift_kn = kg_to_kn(max((volume + tm["helium_vol"]) * unit_lift_est - est_mass, 10.0))
-            aoa = aerostat_tail.solve_trim_aoa(
-                volume, length, diameter, x_cb, tether_pos * length, est_lift_kn, q_kpa,
-                (hull_cd * windward + tail_pre["profile_area"]) * q_kpa,
-                tail_pre["cl_fin"] * tail_pre["effective_area"],
-                tail_pre["lever"], 2.0 * (tail_pre["k2"] - tail_pre["k1"]) * volume,
-                viscous_factor=aerostat_tail.MUNK_VISCOUS_FACTOR,
-                total_weight_kn=kg_to_kn(est_mass), stall_deg=tail_pre.get("stall_deg", 15.0),
-            )
+            aoa = aerostat_tail.make_airship_aero_callback(
+                volume, length, diameter, x_cb, tether_pos * length, hull_cd * windward, tail_pre,
+                total_weight_kn=kg_to_kn(est_mass), manual_cl=manual_cl, manual_k=manual_k,
+                z_tether=confluence * diameter,
+            )(q_kpa, est_lift_kn)[2]
             widget(prefix, "AoA").setPlaceholderText(f"自动 ({aoa:.1f}°)")
         tail = aerostat_tail.design_tail_v23(
             volume, length, diameter, surface, fin_area_v23, fin_count, fin_aspect,
@@ -1778,7 +1879,7 @@ def AirShipCalculate():
         budget_items += [("附件设备", accessories), ("绳组/拉点", ropes), ("其他重量", other), ("客户负载", customer)]
 
         ballonet_w = widget(prefix, "BallonetLayout")
-        ballonet_text = ballonet_w.currentText() if ballonet_w is not None else "单副气囊（底部共壳隔膜）"
+        ballonet_text = _ctext(ballonet_w, "单副气囊（底部共壳隔膜）")
         ballonet_layout = "dual" if "双" in ballonet_text else "single"
         is_dual_ballonet = (ballonet_layout == "dual")
         dual_area_factor = 1.15 if is_dual_ballonet else 1.0
@@ -1812,7 +1913,7 @@ def AirShipCalculate():
         inp.aero_at_q = aerostat_tail.make_airship_aero_callback(
             volume, length, diameter, x_cb, tether_pos * length, hull_cd * windward, tail,
             total_weight_kn=kg_to_kn(fixed_mass), manual_aoa_deg=aoa_typed,
-            manual_cl=manual_cl, manual_k=manual_k,
+            manual_cl=manual_cl, manual_k=manual_k, z_tether=confluence * diameter,
         )
         th_preview = resolve_thermal_state(inp)
         sh_eff = th_preview["day_superheat_k"] if th_preview is not None else inp.superheat_k
@@ -1825,7 +1926,20 @@ def AirShipCalculate():
         inp.pull_points = pull_count
 
         put(prefix, "Diameter", fmt(diameter))
+        if aoa_typed is not None:
+            inp.pending_notes.append(f"配平攻角为手动指定 {aoa_typed:g}°，未做俯仰配平校核（清空即自动配平）")
+        if tail["level"] == "bad":
+            inp.pending_notes.append("尾翼偏航静稳定裕度为负，需增大尾翼并用风洞/CFD 数据确认")
         res = analyze(inp)
+        if aoa_typed is None:
+            aoa = res["work"]["trim_aoa_deg"]
+            widget(prefix, "AoA").setPlaceholderText(f"自动 ({aoa:.1f}°)")
+            geometry["tail_panel"]["aoa"] = aoa
+            q_work = res["work"]["wind"]["pressure_target_kpa"]
+            if q_work > 0:
+                tail["stall_margin_deg"] = tail["stall_deg"] - max(aoa, 0.0)
+                show_tail(prefix, tail, manual_tail_cd, manual_cl is not None or manual_k is not None,
+                          res["work"]["aero_lift"] / q_work, volume, aoa, tm)
         bspec = ship.ballonet_layout_spec(
             inp.aux_ratio, layout=ballonet_layout,
             unit_lift_kg_m3=res["gas"].get("unit_lift_kg_m3", 1.02), steps=120,

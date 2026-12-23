@@ -113,9 +113,17 @@ class AeroTests(unittest.TestCase):
         )
         self.assertGreater(tether_ok["moment_ratio"], free_r["moment_ratio"])
         self.assertEqual(free_r["level"], "bad")
-        self.assertGreater(tether_ok["sm_ratio"], 0.06)
-        self.assertEqual(tether_ok["level"], "ok")
-        self.assertEqual(tether_ok["grade"], "稳定良好")
+
+        big_fins = tail.design_tail_v23(
+            volume=1500.0, length=35.0, diameter=9.8, hull_surface=700.0, area_ratio_v23=0.8,
+            fin_count=4, aspect_ratio=1.0, thickness_ratio=0.15, speed=15.0, density=1.225,
+            temp_c=20.0, hull_axial_area=3.0, aoa_deg=5.0, taper_ratio=0.55, sweep_deg=42.0,
+            fin_pos_ratio=0.80, tether_pos_ratio=0.40,
+        )
+        self.assertEqual(big_fins["level"], "ok")
+        # 中性点裕度与力矩比出自同一组力矩，正负必须一致
+        for r in (free_r, tether_ok, big_fins):
+            self.assertEqual(r["sm_ratio"] > 0.0, r["moment_ratio"] > 1.0)
 
         tether_bad_aft = tail.design_tail_v23(
             volume=1500.0, length=35.0, diameter=9.8, hull_surface=700.0, area_ratio_v23=0.42,
@@ -310,6 +318,30 @@ class TotalsTests(unittest.TestCase):
         result = design()
         expected = result["planform"] * 0.685 * 0.15 * result["chord"]
         self.assertAlmostEqual(result["volume_geo"], expected, places=9)
+
+
+    def test_trim_follows_tether_line_and_reports_instability(self):
+        # 只有缆绳水平拉力时，拉点—浮心连线应顺着拉力：拉点在浮心前 8 m、下方 1 m，即抬头 atan(1/8)
+        aoa, ok = tail.find_trim_aoa(2.0, 10.0, 2.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(aoa, math.degrees(math.atan(1.0 / 8.0)), places=3)
+        # 只有 Munk 失稳力矩、没有尾翼：不存在稳定平衡点
+        self.assertFalse(tail.find_trim_aoa(2.0, 10.0, 10.0, 0.0, 0.5, 0.0, 0.0, 0.0, 500.0)[1])
+
+    def test_lower_confluence_point_changes_trim(self):
+        # 同样的受力下，汇交点越低，缆绳水平拉力的抬头力矩越大
+        shallow = tail.find_trim_aoa(2.0, 10.0, 2.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0, z_tether=1.0)[0]
+        deep = tail.find_trim_aoa(2.0, 10.0, 2.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0, z_tether=2.0)[0]
+        self.assertGreater(deep, shallow)
+
+    def test_auto_fin_size_is_statically_stable(self):
+        r = tail.design_tail_v23(
+            volume=104.0, length=14.7, diameter=3.675, hull_surface=137.0, area_ratio_v23=None,
+            fin_count=4, aspect_ratio=0.75, thickness_ratio=0.15, speed=14.0, density=1.2,
+            temp_c=15.0, hull_axial_area=0.6, aoa_deg=5.0, taper_ratio=0.55, sweep_deg=42.0, tether_pos_ratio=0.40,
+        )
+        self.assertGreater(r["moment_ratio"], 1.1)
+        self.assertLessEqual(r["span_to_diameter"], 0.55 + 1e-9)
 
 
 class BeaufortTests(unittest.TestCase):

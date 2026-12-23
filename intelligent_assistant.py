@@ -1,15 +1,14 @@
 """智能设计助手与风速敏感性趋势图：实时诊断瓶颈、评分并支持一键优化。"""
-import dataclasses
 import math
 
 from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
-from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
                              QVBoxLayout, QWidget)
 
-from aerostat_model import BOTTOM_ANGLE_WARNING_DEG, _evaluate_case
+from aerostat_model import BOTTOM_ANGLE_WARNING_DEG, _evaluate_case, overall_status
 from aerostat_physics import KGF_PER_KN, kn_to_kg
-from aerostat_wind import MODE_REF10, WindField, WindProfile
+from aerostat_wind import WindField
 from diagrams import Canvas, _color, _dashed, _nice_step, _text, _theme
 from i18n import tr
 
@@ -166,10 +165,26 @@ def analyze_design(prefix, inp, res, geometry):
                              "当前为十字型(+)尾翼；若关注地面净空或下缆绳避让，可切换为 X 型(×) 尾翼（单翼弯矩降低约 29%）。",
                              "switch_x_tail", "一键切换 X 型尾翼"))
 
+    status = overall_status(res)
+    if f_sf is not None and f_sf < req.film_sf:
+        insights.append(("critical", f"膜材安全系数不足 ({f_sf:.2f} < {req.film_sf:g})",
+                         "选用更高强度膜材、提高接缝效率，或在满足超压要求的前提下降低运行超压。",
+                         "open_sizing_dialog", "查看膜材选型"))
+    mooring = res.get("mooring")
+    if mooring is not None and mooring["failures"]:
+        insights.append(("critical", "锚泊工况不合格", "；".join(mooring["failures"]), None, ""))
+    if status["state"] == "fail":
+        score = min(score, 49)
+        if not any(item[0] == "critical" for item in insights):
+            insights.insert(0, ("critical", "存在不合格项", "；".join(status["failures"]), None, ""))
+    if status["unchecked"]:
+        score = min(score, 79)
+        insights.append(("warning", "结论待完善", "；".join(status["unchecked"]), None, ""))
+
     if not insights:
         mw_txt = f"最大允许 10m 风速 {max_wind['speed_10']:.1f} m/s，" if max_wind else ""
         insights.append(("ok", "当前方案各项校核均衡良好",
-                         f"{mw_txt}综合健康度 {score}/100。可通过“多尺寸选型”进一步探索最经济尺寸。",
+                         f"{mw_txt}可通过“多尺寸选型”进一步探索最经济尺寸。",
                          "open_sizing_dialog", "探索多尺寸选型包络"))
 
     # 重量占比统计
@@ -179,11 +194,11 @@ def analyze_design(prefix, inp, res, geometry):
     if w_mean["flyable"]:
         items.append(("缆绳", float(w_mean["cable_weight"]), "#64748b"))
     items.append(("净余浮力", max(net_kg, 0.0), "#10b981"))
-    return {"score": score, "axes": axes, "insights": insights, "weight_items": items}
+    return {"score": score, "status": status["state"], "axes": axes, "insights": insights, "weight_items": items}
 
 
 class AssistantPanel(QWidget):
-    """右侧下方“智能设计助手”面板：显示健康度评分、重量分配条、诊断建议与一键优化按钮。"""
+    """“智能设计助手”面板：总结论、重量分配、诊断建议与一键优化按钮。"""
 
     actionRequested = pyqtSignal(str)
 
@@ -193,7 +208,7 @@ class AssistantPanel(QWidget):
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(10)
 
-        # 左列：评分与 5 维进度条
+        # 左列：总结论与重量分配（逐项数值见“校核矩阵”）
         left = QFrame(self)
         left.setFrameShape(QFrame.StyledPanel)
         left.setFixedWidth(240)
@@ -201,23 +216,9 @@ class AssistantPanel(QWidget):
         ll.setContentsMargins(10, 8, 10, 8)
         ll.setSpacing(5)
 
-        self.score_label = QLabel("健康度：-- / 100", left)
-        self.score_label.setStyleSheet("font-size: 13pt; font-weight: bold; color: #0284c7;")
-        ll.addWidget(self.score_label)
-
-        self._bars = {}
-        for name in ("浮力裕度", "抗风缆绳", "膜材超压", "副气囊匹配", "姿态稳定"):
-            row = QHBoxLayout()
-            lbl = QLabel(name, left)
-            lbl.setFixedWidth(74)
-            bar = QProgressBar(left)
-            bar.setRange(0, 100)
-            bar.setTextVisible(True)
-            bar.setFixedHeight(15)
-            row.addWidget(lbl)
-            row.addWidget(bar, 1)
-            ll.addLayout(row)
-            self._bars[name] = bar
+        self.status_label = QLabel("结论：--", left)
+        self.status_label.setStyleSheet("font-size: 13pt; font-weight: bold; color: #0284c7;")
+        ll.addWidget(self.status_label)
 
         self.weight_summary = QLabel("重量分配：--", left)
         self.weight_summary.setWordWrap(True)
@@ -241,20 +242,13 @@ class AssistantPanel(QWidget):
     def update_analysis(self, data):
         if not data:
             return
-        score = data["score"]
-        color = "#16a34a" if score >= 80 else ("#ea580c" if score >= 55 else "#dc2626")
-        self.score_label.setText(f"{tr('综合健康度：', 'Health Score: ')}{score} / 100")
-        self.score_label.setStyleSheet(f"font-size: 13pt; font-weight: bold; color: {color};")
-
-        for name, val in data["axes"]:
-            bar = self._bars.get(name)
-            if bar is not None:
-                bar.setValue(val)
-                bc = "#16a34a" if val >= 80 else ("#f59e0b" if val >= 55 else "#ef4444")
-                bar.setStyleSheet(f"QProgressBar::chunk {{ background-color: {bc}; border-radius: 3px; }}")
+        text, color = {"ok": ("全部校核合格", "#16a34a"), "pending": ("待完善", "#ea580c"),
+                       "fail": ("不合格", "#dc2626")}[data["status"]]
+        self.status_label.setText(f"{tr('结论：', 'Status: ')}{tr(text)}")
+        self.status_label.setStyleSheet(f"font-size: 13pt; font-weight: bold; color: {color};")
 
         total_w = sum(v for _, v, _ in data["weight_items"]) or 1.0
-        parts = [f"{n} {v:.0f}kg({v / total_w * 100:.0f}%)" for n, v, _ in data["weight_items"] if v > 0.1]
+        parts = [f"{tr(n)} {v:.0f}kg({v / total_w * 100:.0f}%)" for n, v, _ in data["weight_items"] if v > 0.1]
         self.weight_summary.setText(tr("升力分配：", "Lift Budget: ") + " · ".join(parts))
 
         # 清空旧卡片
@@ -277,8 +271,9 @@ class AssistantPanel(QWidget):
             cl.setSpacing(8)
 
             tag_txt, tag_col = badge_map.get(level, ("提示", "#0284c7"))
-            tag = QLabel(tag_txt, card)
-            tag.setFixedWidth(40)
+            tag = QLabel(tr(tag_txt), card)
+            tag.setProperty("_zh_text", tag_txt)
+            tag.setFixedWidth(48)
             tag.setAlignment(Qt.AlignCenter)
             tag.setStyleSheet(
                 f"background-color: {tag_col}; color: white; border-radius: 4px; font-weight: bold; padding: 2px;"
@@ -287,16 +282,19 @@ class AssistantPanel(QWidget):
 
             txt_col = QVBoxLayout()
             txt_col.setSpacing(2)
-            t_lbl = QLabel(title, card)
+            t_lbl = QLabel(tr(title), card)
+            t_lbl.setProperty("_zh_text", title)
             t_lbl.setStyleSheet("font-weight: bold;")
-            d_lbl = QLabel(detail, card)
+            d_lbl = QLabel(tr(detail), card)
+            d_lbl.setProperty("_zh_text", detail)
             d_lbl.setWordWrap(True)
             txt_col.addWidget(t_lbl)
             txt_col.addWidget(d_lbl)
             cl.addLayout(txt_col, 1)
 
             if act_id:
-                btn = QPushButton(act_label, card)
+                btn = QPushButton(tr(act_label), card)
+                btn.setProperty("_zh_text", act_label)
                 btn.setFixedHeight(28)
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.clicked.connect(lambda _=False, a=act_id: self.actionRequested.emit(a))
@@ -322,26 +320,21 @@ class WindSensitivityCanvas(Canvas):
         v_max = max(30.0, s_speed10 * 1.2, max_w10 * 1.15)
         speeds = [2.0 + (v_max - 2.0) * i / 10.0 for i in range(11)]
 
-        from aerostat_physics import kg_to_kn
-        sfs, heights, drifts = [], [], []
-        static_net_kn = kg_to_kn(res["static_net_kg"])
-        gas_ok = not res["gas"]["alarms"]
-        upper_shear = inp.work_wind.upper_shear if inp.work_wind else 0.0
-        for v in speeds:
-            prof = WindProfile(MODE_REF10, inp.terrain, inp.target_height, speed=v, upper_shear=upper_shear)
-            t_inp = dataclasses.replace(inp, work_wind=prof)
-            try:
-                wf = WindField(prof, inp.altitude, inp.field_temp_c, inp.terrain,
+        # 与主计算同一风场（原风廓线类型、夜间最低气温）；缆长固定为工作风缆长，超出后浮空器被压低
+        work_field = WindField(inp.work_wind, inp.altitude, inp.field_temp_c - inp.temp_diff_c / 2.0, inp.terrain,
                                inp.gust_override, inp.free_turbulence)
-                wk = _evaluate_case(t_inp, static_net_kn, wf, inp.requirements.cable_sf, True,
-                                    segments=80, compute_deficit=False)
-                sfs.append(wk["cable_sf"] if wk["cable_sf"] is not None else 0.0)
-                heights.append(wk["height"] if wk["mean"]["flyable"] else 0.0)
-                drifts.append(wk["mean"]["drift"] if wk["mean"]["flyable"] else 0.0)
-            except Exception:
-                sfs.append(0.0)
-                heights.append(0.0)
-                drifts.append(0.0)
+        reference = work_field.profile.speed(10.0) or work_field.profile.speed(inp.target_height)
+        mean = res["work"]["mean"]
+        cable_length = mean["cable_length"] if mean["flyable"] else None
+        sfs, heights, drifts = [], [], []
+        for v in speeds:
+            wk = _evaluate_case(inp, res["static_net_kn"], work_field.scaled(v / reference if reference > 0 else 1.0),
+                                inp.requirements.cable_sf, True, segments=80, compute_deficit=False,
+                                fixed_length=cable_length, max_extra_kn=res["max_extra_kn"])
+            flyable = wk["mean"]["flyable"]
+            sfs.append(wk["cable_sf"])
+            heights.append(wk["height"] if flyable else 0.0)
+            drifts.append(wk["mean"]["drift"] if flyable else 0.0)
 
         self.set_data({
             "speeds": speeds,
@@ -374,7 +367,8 @@ class WindSensitivityCanvas(Canvas):
             return left + (v - v_lo) / max(v_hi - v_lo, 1e-6) * pw
 
         # 左图：缆绳安全系数随风速衰减曲线
-        sf_cap = max([d["req_work"] * 1.8, d["req_surv"] * 1.8] + [min(s, 12.0) for s in d["sfs"]])
+        known = [(v, sf) for v, sf in zip(speeds, d["sfs"]) if sf is not None]
+        sf_cap = max([d["req_work"] * 1.8, d["req_surv"] * 1.8] + [min(sf, 12.0) for _, sf in known])
         sf_cap = max(sf_cap, 2.0)
 
         def Y1(val):
@@ -393,12 +387,14 @@ class WindSensitivityCanvas(Canvas):
         _text(p, ml + pw - 2, Y1(d["req_surv"]) + 9, f"生存要求 {d['req_surv']:g}", t["surv"], "r")
 
         path1 = QPainterPath()
-        for i, (v, sf) in enumerate(zip(speeds, d["sfs"])):
+        for i, (v, sf) in enumerate(known):
             pt = QPointF(X(ml, v), Y1(sf))
             path1.moveTo(pt) if i == 0 else path1.lineTo(pt)
         p.setPen(QPen(_color(t["ok"]), 2.2))
         p.setBrush(Qt.NoBrush)
         p.drawPath(path1)
+        if not known:
+            _text(p, ml + pw / 2.0, mt + ah / 2.0, "未输入缆绳破断力，安全系数未校核", t["warn"], "c", bold=True)
 
         # 右图：实际高度与水平漂移随风速变化
         ml2 = ml + pw + gap

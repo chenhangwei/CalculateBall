@@ -20,6 +20,8 @@ import calc_controller
 import page_state
 import report_export
 import diagrams
+import table_tools
+import material_db
 import sys 
 import math 
 from PyQt5.QtWidgets import QAbstractButton # 补充导入 
@@ -1017,18 +1019,18 @@ def QueryFilm():#膜材查询
         manufacture = ui.QueryFilmManufactureComboBox.currentText()
         material = ui.QueryFilmMaterialComboBox.currentText()
         thickness = ui.QueryFilmThicknessComboBox.currentText()
-        data=manageFilm.selectFilm('FilmTable','*',manufacture,material,thickness)
+        data=manageFilm.selectFilm('FilmTable','*',manufacture,material,_thickness_key(thickness))
         if len(data)>0:
-            ui.QueryFilmUnitWeightLineEdit.setText(str(data[0][4]))
-            ui.QueryFilmBreakingForceWarpLineEdit.setText(str(data[0][5]))
-            ui.QueryFilmBreakingForceWeftLineEdit.setText(str(data[0][6]))
-            ui.QueryFilmTearStrengthWarpLineEdit.setText(str(data[0][7]))
-            ui.QueryFilmTearStrengthWeftLineEdit.setText(str(data[0][8]))
-            ui.QueryFilmPeelStrengthWarpLineEdit.setText(str(data[0][9]))
-            ui.QueryFilmPeelStrengthWeftLineEdit.setText(str(data[0][10]))
-            ui.QueryFilmElongateWarpLineEdit.setText(str(data[0][11]))
-            ui.QueryFilmElongateWeftLineEdit.setText(str(data[0][12]))
-            ui.QueryFilmPermeabilityLineEdit.setText(str(data[0][13])) 
+            ui.QueryFilmUnitWeightLineEdit.setText(_cell_text(data[0][4]))
+            ui.QueryFilmBreakingForceWarpLineEdit.setText(_cell_text(data[0][5]))
+            ui.QueryFilmBreakingForceWeftLineEdit.setText(_cell_text(data[0][6]))
+            ui.QueryFilmTearStrengthWarpLineEdit.setText(_cell_text(data[0][7]))
+            ui.QueryFilmTearStrengthWeftLineEdit.setText(_cell_text(data[0][8]))
+            ui.QueryFilmPeelStrengthWarpLineEdit.setText(_cell_text(data[0][9]))
+            ui.QueryFilmPeelStrengthWeftLineEdit.setText(_cell_text(data[0][10]))
+            ui.QueryFilmElongateWarpLineEdit.setText(_cell_text(data[0][11]))
+            ui.QueryFilmElongateWeftLineEdit.setText(_cell_text(data[0][12]))
+            ui.QueryFilmPermeabilityLineEdit.setText(_cell_text(data[0][13])) 
         else:
             ui.QueryFilmUnitWeightLineEdit.setText('NULL')
             ui.QueryFilmBreakingForceWarpLineEdit.setText('NULL')
@@ -1042,91 +1044,127 @@ def QueryFilm():#膜材查询
             ui.QueryFilmPermeabilityLineEdit.setText('NULL')
     except ValueError:
        logging.error("请输入正确的数值")  
-def ManageInsertFilm(): 
-   try:
-        film=Film()
-        film.manufacture = ui.QueryFilmManufactureComboBox.currentText()
-        film.material = ui.QueryFilmMaterialComboBox.currentText()
-        
-        def get_float(text):
-            if not text or text.strip() == '' or text.strip().upper() == 'NULL':
-                return 0.0
-            try:
-                return float(text)
-            except ValueError:
-                return 0.0
-
-        film.thickness = get_float(ui.QueryFilmThicknessComboBox.currentText())
-        film.unitWeight = get_float(ui.QueryFilmUnitWeightLineEdit.text())
-        film.breakingForceWarp = get_float(ui.QueryFilmBreakingForceWarpLineEdit.text())
-        film.breakingForceWeft = get_float(ui.QueryFilmBreakingForceWeftLineEdit.text())
-        film.tearStrengthWarp = get_float(ui.QueryFilmTearStrengthWarpLineEdit.text())
-        film.tearStrengthWeft = get_float(ui.QueryFilmTearStrengthWeftLineEdit.text())
-        film.peelStrengthWarp = get_float(ui.QueryFilmPeelStrengthWarpLineEdit.text())
-        film.peelStrengthWeft = get_float(ui.QueryFilmPeelStrengthWeftLineEdit.text())
-        film.elongateWarp = get_float(ui.QueryFilmElongateWarpLineEdit.text())
-        film.elongateWeft = get_float(ui.QueryFilmElongateWeftLineEdit.text())
-        film.permeability=get_float(ui.QueryFilmPermeabilityLineEdit.text())
-        
-        reply=QMessageBox.question(MainWindow, '提示', '是否确认添加？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if  reply==QMessageBox.Yes:
-            manageFilm.insertFilm('FilmTable',film)
-            ManageQueryFilm()
-       
-   except Exception as e:
-       logging.error(e)
-       QMessageBox.warning(MainWindow, '错误', f'添加失败: {str(e)}')
-def ManageDeleteFilm():
+def _thickness_key(text):
+    """厚度下拉框文本 → 数值；空或无数据返回 None（库中存 NULL）。"""
     try:
-        reply=QMessageBox.question(MainWindow, '提示', '是否确认删除？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if  reply==QMessageBox.Yes:
-            thickness_text = ui.QueryFilmThicknessComboBox.currentText()
-            thickness = 0.0
-            if thickness_text and thickness_text.strip() != '' and thickness_text.strip().upper() != 'NULL':
-                 try:
-                    thickness = float(thickness_text)
-                 except ValueError:
-                    thickness = 0.0
-            
-            manageFilm.deleteFilm('FilmTable',ui.QueryFilmManufactureComboBox.currentText(),ui.QueryFilmMaterialComboBox.currentText(),thickness)
-            ManageQueryFilm()
-    except Exception as e:
-       logging.error(e)
-       QMessageBox.warning(MainWindow, '错误', f'删除失败: {str(e)}')
-def ManageUpdateFilm():
-   try:
-     film=Film()
-     film.manufacture = ui.QueryFilmManufactureComboBox.currentText()
-     film.material = ui.QueryFilmMaterialComboBox.currentText()
-     
-     def get_float(text):
-            if not text or text.strip() == '' or text.strip().upper() == 'NULL':
-                return 0.0
-            try:
-                return float(text)
-            except ValueError:
-                return 0.0
+        return float(text) or None
+    except (TypeError, ValueError):
+        return None
 
-     film.thickness = get_float(ui.QueryFilmThicknessComboBox.currentText())
-     film.unitWeight = get_float(ui.QueryFilmUnitWeightLineEdit.text())
-     film.breakingForceWarp = get_float(ui.QueryFilmBreakingForceWarpLineEdit.text())
-     film.breakingForceWeft = get_float(ui.QueryFilmBreakingForceWeftLineEdit.text())
-     film.tearStrengthWarp = get_float(ui.QueryFilmTearStrengthWarpLineEdit.text())
-     film.tearStrengthWeft = get_float(ui.QueryFilmTearStrengthWeftLineEdit.text())
-     film.peelStrengthWarp = get_float(ui.QueryFilmPeelStrengthWarpLineEdit.text())
-     film.peelStrengthWeft = get_float(ui.QueryFilmPeelStrengthWeftLineEdit.text())
-     film.elongateWarp = get_float(ui.QueryFilmElongateWarpLineEdit.text())
-     film.elongateWeft = get_float(ui.QueryFilmElongateWeftLineEdit.text())
-     film.permeability=get_float(ui.QueryFilmPermeabilityLineEdit.text())
-     
-     reply=QMessageBox.question(MainWindow, '提示', '是否确认修改？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-     if reply==QMessageBox.Yes:
-        manageFilm.updateFilm('FilmTable',film)
-        ManageQueryFilm()
-   except Exception as e:
-       logging.error(e)
-       QMessageBox.warning(MainWindow, '错误', f'修改失败: {str(e)}')
-       logging.error(e)
+
+def _cell_text(value):
+    return "" if value is None else str(value)
+
+
+def _set_combo(combo, value):
+    """让下拉框显示记录的值：数值按大小匹配（“1”即 1.0），没有对应选项时补一个，避免停留在旧值。"""
+    if value is None:
+        combo.setCurrentIndex(-1)
+        return
+    text = f"{value:g}" if isinstance(value, float) else str(value)
+    for index in range(combo.count()):
+        item = combo.itemText(index)
+        try:
+            same = float(item) == float(value)
+        except ValueError:
+            same = item == text
+        if same:
+            combo.setCurrentIndex(index)
+            return
+    combo.addItem(text)
+    combo.setCurrentIndex(combo.count() - 1)
+
+
+def _film_from_form():
+    """读取膜材表单并校验；缺数据的项存为空，非法输入抛 ValueError。"""
+    film = Film()
+    film.manufacture = ui.QueryFilmManufactureComboBox.currentText().strip()
+    film.material = ui.QueryFilmMaterialComboBox.currentText().strip()
+    if not film.manufacture or not film.material:
+        raise ValueError("请填写产家和材质")
+    film.thickness = material_db.parse_optional(ui.QueryFilmThicknessComboBox.currentText(), "厚度 mm", 10)
+    for name, label, maximum in (
+            ("unitWeight", "克重", 10), ("breakingForceWarp", "经向抗拉强度", 100000),
+            ("breakingForceWeft", "纬向抗拉强度", 100000), ("tearStrengthWarp", "经向撕裂强度", 100000),
+            ("tearStrengthWeft", "纬向撕裂强度", 100000), ("peelStrengthWarp", "经向剥离负荷", 100000),
+            ("peelStrengthWeft", "纬向剥离负荷", 100000), ("elongateWarp", "经向断裂伸长率", 500),
+            ("elongateWeft", "纬向断裂伸长率", 500), ("permeability", "透氦率", 100)):
+        widget_name = f"QueryFilm{name[0].upper()}{name[1:]}LineEdit"
+        setattr(film, name, material_db.parse_optional(getattr(ui, widget_name).text(), label, maximum))
+    return film
+
+
+def _matched_row_id(view, key):
+    """表单对应的记录编号：优先取表格中选中且规格相符的行；只有一条相符时取它；有多条时要求先点选。
+
+    key 为 {列号: 值}。没有相符记录时抛 ValueError。
+    """
+    model = view.model()
+
+    def value(row, column):
+        return model.data(model.index(row, column), Qt.DisplayRole)
+
+    def same(row):
+        return all(value(row, column) == expected for column, expected in key.items())
+
+    rows = [row for row in range(model.rowCount()) if same(row)]
+    current = view.selectionModel().currentIndex() if view.selectionModel() else QModelIndex()
+    if current.isValid() and current.row() in rows:
+        return value(current.row(), 0)
+    if len(rows) == 1:
+        return value(rows[0], 0)
+    raise ValueError("库中没有这条记录" if not rows else f"有 {len(rows)} 条同规格记录，请先在表格中点选要处理的那一条")
+
+
+def _confirm(text):
+    return QMessageBox.question(MainWindow, '提示', text, QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) == QMessageBox.Yes
+
+
+def _manage(action, work):
+    """执行一次材料库写操作，校验或数据库错误弹窗说明。"""
+    try:
+        work()
+    except Exception as e:
+        logging.error(e)
+        QMessageBox.warning(MainWindow, f'{action}失败', str(e))
+
+
+def ManageInsertFilm():
+    def work():
+        film = _film_from_form()
+        if _confirm('是否确认添加？'):
+            manageFilm.insertFilm('FilmTable', film)
+            ManageQueryFilm()
+
+    _manage('添加', work)
+
+
+def _selected_film_id():
+    return _matched_row_id(ui.FilmTableView, {
+        1: ui.QueryFilmManufactureComboBox.currentText(), 2: ui.QueryFilmMaterialComboBox.currentText(),
+        3: _thickness_key(ui.QueryFilmThicknessComboBox.currentText())})
+
+
+def ManageDeleteFilm():
+    def work():
+        row_id = _selected_film_id()
+        if _confirm(f'是否确认删除编号 {row_id} 的膜材？'):
+            material_db.delete_by_id(manageFilm.conn, 'FilmTable', row_id)
+            ManageQueryFilm()
+
+    _manage('删除', work)
+
+
+def ManageUpdateFilm():
+    def work():
+        film = _film_from_form()
+        row_id = _selected_film_id()
+        if _confirm(f'是否确认修改编号 {row_id} 的膜材？'):
+            manageFilm.updateFilm('FilmTable', film, row_id)
+            ManageQueryFilm()
+
+    _manage('修改', work)
 def ManageQueryFilm(): 
     try:
         headers=['编号','产家','材质','厚度(mm)','克重(Kg/㎡)','抗拉强度-经(N/5cm)','抗拉强度-纬(N/5cm)','撕裂强度-径(N)','撕裂强度-纬(N)','剥离负荷-径(N/5cm)','剥离负荷-纬(N/5cm)','断裂伸长率-径（%)','断裂伸长率-纬（%)','透氦率（L/㎡*24h*atm）']
@@ -1146,19 +1184,19 @@ def SelectionChangedFilm(index: QModelIndex):
                   index=filmModel.index(row,i)
                   data=filmModel.data(index,Qt.DisplayRole)
                   rowData.append(data)            
-              ui.QueryFilmManufactureComboBox.setCurrentText(str(rowData[1]))
-              ui.QueryFilmMaterialComboBox.setCurrentText(str(rowData[2]))
-              ui.QueryFilmThicknessComboBox.setCurrentText(str(rowData[3]))
-              ui.QueryFilmUnitWeightLineEdit.setText(str(rowData[4]))
-              ui.QueryFilmBreakingForceWarpLineEdit.setText(str(rowData[5]))
-              ui.QueryFilmBreakingForceWeftLineEdit.setText(str(rowData[6]))
-              ui.QueryFilmTearStrengthWarpLineEdit.setText(str(rowData[7]))
-              ui.QueryFilmTearStrengthWeftLineEdit.setText(str(rowData[8]))
-              ui.QueryFilmPeelStrengthWarpLineEdit.setText(str(rowData[9]))
-              ui.QueryFilmPeelStrengthWeftLineEdit.setText(str(rowData[10]))
-              ui.QueryFilmElongateWarpLineEdit.setText(str(rowData[11]))
-              ui.QueryFilmElongateWeftLineEdit.setText(str(rowData[12]))
-              ui.QueryFilmPermeabilityLineEdit.setText(str(rowData[13]))
+              _set_combo(ui.QueryFilmManufactureComboBox, rowData[1])
+              _set_combo(ui.QueryFilmMaterialComboBox, rowData[2])
+              _set_combo(ui.QueryFilmThicknessComboBox, rowData[3])
+              ui.QueryFilmUnitWeightLineEdit.setText(_cell_text(rowData[4]))
+              ui.QueryFilmBreakingForceWarpLineEdit.setText(_cell_text(rowData[5]))
+              ui.QueryFilmBreakingForceWeftLineEdit.setText(_cell_text(rowData[6]))
+              ui.QueryFilmTearStrengthWarpLineEdit.setText(_cell_text(rowData[7]))
+              ui.QueryFilmTearStrengthWeftLineEdit.setText(_cell_text(rowData[8]))
+              ui.QueryFilmPeelStrengthWarpLineEdit.setText(_cell_text(rowData[9]))
+              ui.QueryFilmPeelStrengthWeftLineEdit.setText(_cell_text(rowData[10]))
+              ui.QueryFilmElongateWarpLineEdit.setText(_cell_text(rowData[11]))
+              ui.QueryFilmElongateWeftLineEdit.setText(_cell_text(rowData[12]))
+              ui.QueryFilmPermeabilityLineEdit.setText(_cell_text(rowData[13]))
     except Exception as e:
        logging.error(e)
 #endregion
@@ -1169,48 +1207,57 @@ def QueryCable():#缆绳查询
         diameter = ui.QueryCableDiameterComboBox.currentText()
         data=manageCable.selectCable('CableTable','*',material,diameter)
         if len(data)>0:
-            ui.QueryCableUnitWeightLineEdit.setText(str(data[0][3]))
-            ui.QueryCableBreakingForceLineEdit.setText(str(data[0][4]))
+            ui.QueryCableUnitWeightLineEdit.setText(_cell_text(data[0][3]))
+            ui.QueryCableBreakingForceLineEdit.setText(_cell_text(data[0][4]))
         else:
             ui.QueryCableUnitWeightLineEdit.setText("NULL")
             ui.QueryCableBreakingForceLineEdit.setText("NULL")
 
     except ValueError:
        logging.error("请输入正确的数值")  
-def ManageInsertCable(): 
-   try:
-        cable=Cable()
-        cable.material = ui.QueryCableMaterialComboBox.currentText()
-        cable.diameter = float(ui.QueryCableDiameterComboBox.currentText())
-        cable.unitWeight = float(ui.QueryCableUnitWeightLineEdit.text())
-        cable.breakingForce = float(ui.QueryCableBreakingForceLineEdit.text())
-        reply=QMessageBox.question(MainWindow, '提示', '是否确认添加？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if  reply==QMessageBox.Yes:
-            manageCable.insertCable('CableTable',cable)
+def _cable_from_form():
+    cable = Cable()
+    cable.material = ui.QueryCableMaterialComboBox.currentText().strip()
+    if not cable.material:
+        raise ValueError("请填写缆绳材质")
+    cable.diameter = material_db.parse_required(ui.QueryCableDiameterComboBox.currentText(), "直径 mm", 200)
+    cable.unitWeight = material_db.parse_required(ui.QueryCableUnitWeightLineEdit.text(), "米重 kg/m", 50)
+    cable.breakingForce = material_db.parse_required(ui.QueryCableBreakingForceLineEdit.text(), "破断力 kgf", 1e6)
+    return cable
+
+def _selected_cable_id():
+    return _matched_row_id(ui.CableTableView, {
+        1: ui.QueryCableMaterialComboBox.currentText(),
+        2: material_db.parse_required(ui.QueryCableDiameterComboBox.currentText(), "直径 mm")})
+
+def ManageInsertCable():
+    def work():
+        cable = _cable_from_form()
+        if _confirm('是否确认添加？'):
+            manageCable.insertCable('CableTable', cable)
             ManageQueryCable()
-   except Exception as e:
-       logging.error(e)
+
+    _manage('添加', work)
+
 def ManageDeleteCable():
-    try:
-        reply=QMessageBox.question(MainWindow, '提示', '是否确认删除？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if  reply==QMessageBox.Yes:
-            manageCable.deleteCable('CableTable',ui.QueryCableMaterialComboBox.currentText(),float(ui.QueryCableDiameterComboBox.currentText()))
+    def work():
+        row_id = _selected_cable_id()
+        if _confirm(f'是否确认删除编号 {row_id} 的缆绳？'):
+            material_db.delete_by_id(manageCable.conn, 'CableTable', row_id)
             ManageQueryCable()
-    except Exception as e:
-       logging.error(e)
+
+    _manage('删除', work)
+
 def ManageUpdateCable():
-   try:
-     cable=Cable()
-     cable.material = ui.QueryCableMaterialComboBox.currentText()
-     cable.diameter = float(ui.QueryCableDiameterComboBox.currentText())
-     cable.unitWeight = float(ui.QueryCableUnitWeightLineEdit.text())
-     cable.breakingForce = float(ui.QueryCableBreakingForceLineEdit.text())
-     reply=QMessageBox.question(MainWindow, '提示', '是否确认修改？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-     if reply==QMessageBox.Yes:
-        manageCable.updateCable('CableTable',cable)
-        ManageQueryCable()
-   except Exception as e:
-       logging.error(e)
+    def work():
+        cable = _cable_from_form()
+        row_id = _selected_cable_id()
+        if _confirm(f'是否确认修改编号 {row_id} 的缆绳？'):
+            manageCable.updateCable('CableTable', cable, row_id)
+            ManageQueryCable()
+
+    _manage('修改', work)
+
 def ManageQueryCable(): 
     try:
         headers=['编号','缆绳材质','缆绳直径(mm)','米重(Kg/m)','破断力(kgf)']
@@ -1230,10 +1277,10 @@ def SelectionChangedCable(index: QModelIndex):
                   index=cableModel.index(row,i)
                   data=cableModel.data(index,Qt.DisplayRole)
                   rowData.append(data)                                      
-              ui.QueryCableMaterialComboBox.setCurrentText(str(rowData[1]))
-              ui.QueryCableDiameterComboBox.setCurrentText(str(int(rowData[2])))
-              ui.QueryCableUnitWeightLineEdit.setText(str(rowData[3]))
-              ui.QueryCableBreakingForceLineEdit.setText(str(rowData[4]))
+              _set_combo(ui.QueryCableMaterialComboBox, rowData[1])
+              _set_combo(ui.QueryCableDiameterComboBox, rowData[2])
+              ui.QueryCableUnitWeightLineEdit.setText(_cell_text(rowData[3]))
+              ui.QueryCableBreakingForceLineEdit.setText(_cell_text(rowData[4]))
     except Exception as e:
        logging.error(e)
 # endregion
@@ -1245,45 +1292,57 @@ def QueryTube():#管材查询
         thickness = ui.QueryTubeThicknessComboBox.currentText()
         data=manageTube.selectTube('TubeTable','*',material,diameter,thickness)
         if len(data)>0:           
-            ui.QueryTubeUnitWeightLineEdit.setText(str(data[0][4]))
+            ui.QueryTubeUnitWeightLineEdit.setText(_cell_text(data[0][4]))
         else:
             ui.QueryTubeUnitWeightLineEdit.setText("NULL")    
     except ValueError:
        logging.error("请输入正确的数值")  
-def ManageInsertTube(): 
-   try:
-        tube=Tube()
-        tube.material = ui.QueryTubeMaterialComboBox.currentText()
-        tube.diameter = float(ui.QueryTubeDiameterComboBox.currentText())
-        tube.thickness = float(ui.QueryTubeThicknessComboBox.currentText())
-        tube.unitWeight = float(ui.QueryTubeUnitWeightLineEdit.text())
-        reply=QMessageBox.question(MainWindow, '提示', '是否确认添加？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if  reply==QMessageBox.Yes:
-            manageTube.insertTube('TubeTable',tube)
+def _tube_from_form():
+    tube = Tube()
+    tube.material = ui.QueryTubeMaterialComboBox.currentText().strip()
+    if not tube.material:
+        raise ValueError("请填写管材材质")
+    tube.diameter = material_db.parse_required(ui.QueryTubeDiameterComboBox.currentText(), "外径 mm", 1000)
+    tube.thickness = material_db.parse_required(ui.QueryTubeThicknessComboBox.currentText(), "壁厚 mm", 100)
+    if 2 * tube.thickness >= tube.diameter:
+        raise ValueError("壁厚须小于外径的一半")
+    tube.unitWeight = material_db.parse_required(ui.QueryTubeUnitWeightLineEdit.text(), "米重 kg/m", 100)
+    return tube
+
+def _selected_tube_id():
+    return _matched_row_id(ui.TubeTableView, {
+        1: ui.QueryTubeMaterialComboBox.currentText(),
+        2: material_db.parse_required(ui.QueryTubeDiameterComboBox.currentText(), "外径 mm"),
+        3: material_db.parse_required(ui.QueryTubeThicknessComboBox.currentText(), "壁厚 mm")})
+
+def ManageInsertTube():
+    def work():
+        tube = _tube_from_form()
+        if _confirm('是否确认添加？'):
+            manageTube.insertTube('TubeTable', tube)
             ManageQueryTube()
-   except Exception as e:
-       logging.error(e)
+
+    _manage('添加', work)
+
 def ManageDeleteTube():
-    try:
-        reply=QMessageBox.question(MainWindow, '提示', '是否确认删除？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if  reply==QMessageBox.Yes:
-            manageTube.deleteTube('TubeTable',ui.QueryTubeMaterialComboBox.currentText(),float(ui.QueryTubeDiameterComboBox.currentText()),float(ui.QueryTubeThicknessComboBox.currentText()))
+    def work():
+        row_id = _selected_tube_id()
+        if _confirm(f'是否确认删除编号 {row_id} 的管材？'):
+            material_db.delete_by_id(manageTube.conn, 'TubeTable', row_id)
             ManageQueryTube()
-    except Exception as e:
-       logging.error(e)
+
+    _manage('删除', work)
+
 def ManageUpdateTube():
-   try:
-     tube=Tube()
-     tube.material = ui.QueryTubeMaterialComboBox.currentText()
-     tube.diameter = float(ui.QueryTubeDiameterComboBox.currentText())
-     tube.thickness = float(ui.QueryTubeThicknessComboBox.currentText())
-     tube.unitWeight = float(ui.QueryTubeUnitWeightLineEdit.text())
-     reply=QMessageBox.question(MainWindow, '提示', '是否确认修改？', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-     if reply==QMessageBox.Yes:
-        manageTube.updateTube('TubeTable',tube)
-        ManageQueryTube()
-   except Exception as e:
-       logging.error(e)
+    def work():
+        tube = _tube_from_form()
+        row_id = _selected_tube_id()
+        if _confirm(f'是否确认修改编号 {row_id} 的管材？'):
+            manageTube.updateTube('TubeTable', tube, row_id)
+            ManageQueryTube()
+
+    _manage('修改', work)
+
 def ManageQueryTube(): 
     try:
         headers=['编号','管材材质','管材规格(mm)','管材壁厚','米重(Kg/m)']
@@ -1303,10 +1362,10 @@ def SelectionChangedTube(index: QModelIndex):
                   index=tubeModel.index(row,i)
                   data=tubeModel.data(index,Qt.DisplayRole)
                   rowData.append(data)            
-              ui.QueryTubeMaterialComboBox.setCurrentText(str(rowData[1]))
-              ui.QueryTubeDiameterComboBox.setCurrentText(str(int(rowData[2])))
-              ui.QueryTubeThicknessComboBox.setCurrentText(str(rowData[3]))
-              ui.QueryTubeUnitWeightLineEdit.setText(str(rowData[4]))
+              _set_combo(ui.QueryTubeMaterialComboBox, rowData[1])
+              _set_combo(ui.QueryTubeDiameterComboBox, rowData[2])
+              _set_combo(ui.QueryTubeThicknessComboBox, rowData[3])
+              ui.QueryTubeUnitWeightLineEdit.setText(_cell_text(rowData[4]))
     except Exception as e:
        logging.error(e)
 #endregion
@@ -1327,6 +1386,7 @@ class SimpleTableSelectDialog(QDialog):
         
         self.tableView = QTableView(self)
         layout.addWidget(self.tableView)
+        table_tools.attach(self.tableView, layout, layout.indexOf(self.tableView))
         
         # 美化表格
         self.tableView.setAlternatingRowColors(True) # 启用斑马纹
@@ -1421,34 +1481,65 @@ def _safe_get_value(row, index):
         return None
 
 
-def _apply_helium_permeability(row, leakage_line_edit):
-    """透氦率 L/(㎡·24h·atm) → 氦气逃逸率 m³/(㎡·天)（内外氦分压差按 1 atm）。"""
+def _positive_number(text):
     try:
-        permeability = float(_safe_get_value(row, 13))
+        return float(text) > 0
     except (TypeError, ValueError):
+        return False
+
+
+def _film_unit_weight(row):
+    """所选膜材的克重文本；库中无数据（空或 0）时提示并返回 None，调用方不应用任何参数。"""
+    if row is None:
+        return None
+    text = _safe_get_value(row, 4)
+    if _positive_number(text):
+        return text
+    name = " ".join(filter(None, (_safe_get_value(row, 1), _safe_get_value(row, 2))))
+    QMessageBox.warning(MainWindow, "膜材数据不全",
+                        f"“{name}”在膜材库中没有克重数据，未应用任何参数。\n请先在膜材数据页面补全。")
+    return None
+
+
+def _apply_main_film(row, prefix):
+    """主囊膜材：克重、强度、逸出率一起替换，库中缺失的项清空，不沿用上一种膜材的数值。"""
+    weight = _film_unit_weight(row)
+    if weight is None:
         return
-    if permeability > 0:
-        leakage_line_edit.setText("{:.4g}".format(permeability / 1000.0))
-
-
-def _apply_film_strength(row, prefix):
-    """膜材抗拉强度（经、纬取小值，N/5cm）。"""
-    values = []
-    for index in (5, 6):
-        try:
-            values.append(float(_safe_get_value(row, index)))
-        except (TypeError, ValueError):
-            pass
-    if values:
-        getattr(ui, f"{prefix}FilmStrengthLineEdit").setText("{:g}".format(min(values)))
+    getattr(ui, f"{prefix}FilmUnitWeightLineEdit").setText(weight)
+    missing = []
+    strengths = [float(v) for v in (_safe_get_value(row, 5), _safe_get_value(row, 6)) if _positive_number(v)]
+    # 经、纬取小值，N/5cm
+    getattr(ui, f"{prefix}FilmStrengthLineEdit").setText("{:g}".format(min(strengths)) if strengths else "")
+    if not strengths:
+        missing.append("抗拉强度（已清空，膜材强度将显示为未校核）")
+    permeability = _safe_get_value(row, 13)
+    # 透氦率 L/(㎡·24h·atm) → 氦气逃逸率 m³/(㎡·天)（内外氦分压差按 1 atm）
+    getattr(ui, f"{prefix}HeliumLeakageRateLineEdit").setText(
+        "{:.4g}".format(float(permeability) / 1000.0) if _positive_number(permeability) else "0.002")
+    if not _positive_number(permeability):
+        missing.append("透氦率（氦气逃逸率改用默认估算值 0.002，有实测值请手动填写）")
+    if missing:
+        QMessageBox.information(MainWindow, "膜材数据不全", "所选膜材缺少：\n• " + "\n• ".join(missing))
+    _record_source(prefix, "FilmSource", material_db.describe(row, 3))
 
 
 def _apply_main_cable(row, prefix):
     """主系留缆：同步米重、直径、破断力。"""
+    if row is None:
+        return
     for index, name in ((3, "CableUnitWeight"), (2, "CableDiameter"), (4, "CableBreakingForce")):
         text = _safe_get_value(row, index)
         if text is not None:
             getattr(ui, f"{prefix}{name}LineEdit").setText(text)
+    _record_source(prefix, "CableSource", material_db.describe(row, 2))
+
+
+def _record_source(prefix, name, text):
+    """须在相关参数写入之后调用：参数一变出处会被清空。"""
+    widget = getattr(ui, f"{prefix}{name}LineEdit", None)
+    if widget is not None:
+        widget.setText(text)
 
 
 def SphereSelectFilmFromDb():
@@ -1459,16 +1550,7 @@ def SphereSelectFilmFromDb():
         model = manageFilm.selectAllFilm('FilmTable', headers)
         dialog.tableView.setModel(model)
         if dialog.exec_() == QDialog.Accepted:
-            row = dialog.get_selected_row()
-            text = _safe_get_value(row, 4)
-            if text is not None:
-                try:
-                    if float(text) > 0:
-                        ui.SphereFilmUnitWeightLineEdit.setText(text)
-                except ValueError:
-                    pass
-            _apply_helium_permeability(row, ui.SphereHeliumLeakageRateLineEdit)
-            _apply_film_strength(row, "Sphere")
+            _apply_main_film(dialog.get_selected_row(), "Sphere")
     except Exception as e:
         logging.error(e)
 
@@ -1481,8 +1563,7 @@ def SphereSelectAuxFilmFromDb():
         model = manageFilm.selectAllFilm('FilmTable', headers)
         dialog.tableView.setModel(model)
         if dialog.exec_() == QDialog.Accepted:
-            row = dialog.get_selected_row()
-            text = _safe_get_value(row, 4)
+            text = _film_unit_weight(dialog.get_selected_row())
             if text is not None:
                 ui.SphereAuxiliaryFilmUnitWeightLineEdit.setText(text)
     except Exception as e:
@@ -1497,8 +1578,7 @@ def SphereSelectPocketSailFilmFromDb():
         model = manageFilm.selectAllFilm('FilmTable', headers)
         dialog.tableView.setModel(model)
         if dialog.exec_() == QDialog.Accepted:
-            row = dialog.get_selected_row()
-            text = _safe_get_value(row, 4)
+            text = _film_unit_weight(dialog.get_selected_row())
             if text is not None:
                 ui.PocketSailMaterialLineEdit.setText(text)
     except Exception as e:
@@ -1512,8 +1592,7 @@ def AirShipSelectFinSkinFilmFromDb():
         model = manageFilm.selectAllFilm('FilmTable', headers)
         dialog.tableView.setModel(model)
         if dialog.exec_() == QDialog.Accepted:
-            row = dialog.get_selected_row()
-            text = _safe_get_value(row, 4)
+            text = _film_unit_weight(dialog.get_selected_row())
             if text is not None and hasattr(ui, "AirShipFinSkinUnitWeightLineEdit"):
                 ui.AirShipFinSkinUnitWeightLineEdit.setText(text)
     except Exception as e:
@@ -1527,8 +1606,7 @@ def SphereSelectWingSailFilmFromDb():
         model = manageFilm.selectAllFilm('FilmTable', headers)
         dialog.tableView.setModel(model)
         if dialog.exec_() == QDialog.Accepted:
-            row = dialog.get_selected_row()
-            text = _safe_get_value(row, 4)
+            text = _film_unit_weight(dialog.get_selected_row())
             if text is not None:
                 ui.WingSailMaterialLineEdit.setText(text)
     except Exception as e:
@@ -1557,16 +1635,7 @@ def AirShipSelectFilmFromDb():
         model = manageFilm.selectAllFilm('FilmTable', headers)
         dialog.tableView.setModel(model)
         if dialog.exec_() == QDialog.Accepted:
-            row = dialog.get_selected_row()
-            text = _safe_get_value(row, 4)
-            if text is not None:
-                try:
-                    if float(text) > 0:
-                        ui.AirShipFilmUnitWeightLineEdit.setText(text)
-                except ValueError:
-                    pass
-            _apply_helium_permeability(row, ui.AirShipHeliumLeakageRateLineEdit)
-            _apply_film_strength(row, "AirShip")
+            _apply_main_film(dialog.get_selected_row(), "AirShip")
     except Exception as e:
         logging.error(e)
 
@@ -1579,8 +1648,7 @@ def AirShipSelectAuxFilmFromDb():
         model = manageFilm.selectAllFilm('FilmTable', headers)
         dialog.tableView.setModel(model)
         if dialog.exec_() == QDialog.Accepted:
-            row = dialog.get_selected_row()
-            text = _safe_get_value(row, 4)
+            text = _film_unit_weight(dialog.get_selected_row())
             if text is not None:
                 ui.AirShipAuxiliaryFilmUnitWeightLineEdit.setText(text)
     except Exception as e:
@@ -1695,8 +1763,8 @@ def ApplyWindToAirShip():
 def ApplyFilmToSphere():
     """管理页膜材 -> 气球页面膜材克重。"""
     try:
-        text = _safe_get_value([ui.QueryFilmUnitWeightLineEdit.text()], 0)
-        if text is not None:
+        text = ui.QueryFilmUnitWeightLineEdit.text()
+        if _positive_number(text):
             ui.SphereFilmUnitWeightLineEdit.setText(text)
     except Exception as e:
         logging.error(e)
@@ -1705,8 +1773,8 @@ def ApplyFilmToSphere():
 def ApplyFilmToAirShip():
     """管理页膜材 -> 飞艇页面膜材克重。"""
     try:
-        text = _safe_get_value([ui.QueryFilmUnitWeightLineEdit.text()], 0)
-        if text is not None:
+        text = ui.QueryFilmUnitWeightLineEdit.text()
+        if _positive_number(text):
             ui.AirShipFilmUnitWeightLineEdit.setText(text)
     except Exception as e:
         logging.error(e)
@@ -1723,6 +1791,7 @@ def _apply_query_cable(prefix):
     breaking = _safe_get_value([ui.QueryCableBreakingForceLineEdit.text()], 0)
     if breaking is not None:
         getattr(ui, f"{prefix}CableBreakingForceLineEdit").setText(breaking)
+    _record_source(prefix, "CableSource", f"{ui.QueryCableMaterialComboBox.currentText()} {diameter}（缆绳库）")
 
 
 def ApplyCableToSphere():
@@ -2704,6 +2773,8 @@ if __name__ == "__main__":
         apply_theme()
         if hasattr(ui, "DesignStudioPage"):
             ui.DesignStudioPage.refresh_from_controller(ui.DesignStudioPage.active_prefix)
+            i18n.apply_language_to_tree(ui.DesignStudioPage)
+            ui.DesignStudioPage.refresh_navigation()
             ui.DesignStudioPage.view3d.canvas.update()
 
     ui.radioButton_lang_zh.clicked.connect(lambda: set_language("zh"))
@@ -3083,6 +3154,24 @@ if __name__ == "__main__":
     
     # 初始化时也执行一次，确保初始状态正确
     # on_tab_changed(ui.tabWidget.currentIndex())
+
+    # 膜材/缆绳参数一改，原来记录的出处即失效
+    for prefix in ("Sphere", "AirShip"):
+        for source_name, fields in (("FilmSource", ("FilmUnitWeight", "FilmStrength")),
+                                    ("CableSource", ("CableUnitWeight", "CableDiameter", "CableBreakingForce"))):
+            source_widget = getattr(ui, f"{prefix}{source_name}LineEdit", None)
+            for field_name in fields:
+                if source_widget is not None:
+                    getattr(ui, f"{prefix}{field_name}LineEdit").textChanged.connect(
+                        lambda _text, w=source_widget: w.clear())
+
+    for table, manager, name, refresh in (
+            (ui.FilmTableView, manageFilm, 'FilmTable', ManageQueryFilm),
+            (ui.CableTableView, manageCable, 'CableTable', ManageQueryCable),
+            (ui.TubeTableView, manageTube, 'TubeTable', ManageQueryTube)):
+        table_tools.attach_provenance(table, manager.conn, name, refresh)
+    for table in (ui.WindTableView, ui.FilmTableView, ui.CableTableView, ui.TubeTableView):
+        table_tools.attach(table)
 
     from design_studio import setup_design_studio
     studio = setup_design_studio(ui, MainWindow, open_drag_dialog)

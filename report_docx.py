@@ -15,6 +15,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
+from aerostat_model import fan_failure, overall_status, status_sentence
 from aerostat_physics import KGF_PER_KN, kn_to_kg
 from aerostat_wind import WIND_MODES, beaufort_level, beaufort_text
 
@@ -23,6 +24,7 @@ NAVY, SLATE, WHITE = RGBColor(0x0D, 0x1F, 0x3C), RGBColor(0x1E, 0x3A, 0x5F), RGB
 GREEN, RED, ORANGE, GREY = RGBColor(0x2E, 0x7D, 0x32), RGBColor(0xC6, 0x28, 0x28), RGBColor(0xEF, 0x6C, 0x00), RGBColor(0x55, 0x55, 0x55)
 TEXT_WIDTH_CM = 16.0
 VERDICT_COLORS = {"合格": GREEN, "不合格": RED, "未校核": ORANGE, "提示": ORANGE}
+STATE_COLORS = {"ok": GREEN, "pending": ORANGE, "fail": RED}
 KIND_NAME = {"Sphere": "系留气球", "AirShip": "系留飞艇"}
 
 
@@ -398,15 +400,15 @@ class Report:
         paragraph.paragraph_format.space_after = Pt(18)
 
         # 封面综合校核结论色块框
-        ok, verdict_text = self.overall()
+        state, verdict_text = self.overall()
+        edge = {"ok": "2E7D32", "pending": "EF6C00", "fail": "C62828"}[state]
         vbox = doc.add_table(rows=1, cols=1)
         vbox.alignment = WD_TABLE_ALIGNMENT.CENTER
         vbox.autofit = False
-        _borders(vbox._tbl.tblPr, top=("single", 8, "2E7D32" if ok else "C62828"),
-                 bottom=("single", 8, "2E7D32" if ok else "C62828"),
-                 left=("single", 24, "2E7D32" if ok else "C62828"), right=None, insideH=None, insideV=None)
+        _borders(vbox._tbl.tblPr, top=("single", 8, edge), bottom=("single", 8, edge),
+                 left=("single", 24, edge), right=None, insideH=None, insideV=None)
         self._cell(vbox.rows[0].cells[0], f"综合校核结论：{verdict_text}", 14.0, "c", 13, bold=True,
-                   color=GREEN if ok else RED, fill="E8F5E9" if ok else "FFEBEE")
+                   color=STATE_COLORS[state], fill={"ok": "E8F5E9", "pending": "FFF3E0", "fail": "FFEBEE"}[state])
         for _ in range(3):
             doc.add_paragraph()
         info = self.info
@@ -462,17 +464,9 @@ class Report:
         return mean["flyable"] and mean["angle_deg"] >= self.req.min_angle_deg
 
     def overall(self):
-        """(是否全部合格, 结论句)。"""
-        gas_ok = not self.gas["alarms"]
-        ok = gas_ok and self.work["ok"] and self.surv["ok"] and self.maxw["scale"] > 0
-        if ok:
-            return True, "合格"
-        reasons = list(self.gas["alarms"]) + list(self.work["failures"])
-        if not self.surv["ok"]:
-            reasons += [f"生存风：{text}" for text in self.surv["failures"]]
-        if self.maxw["scale"] <= 0 and not reasons:
-            reasons.append("静风下即不满足校核")
-        return False, "不合格：" + "；".join(reasons)
+        """(状态 "ok"/"pending"/"fail", 结论句)。"""
+        status = overall_status(self.res)
+        return status["state"], status_sentence(status)
 
     def abstract(self):
         self.heading(1, "摘  要")
@@ -495,8 +489,8 @@ class Report:
                   f"（要求 ≥ {self.req.survival_sf:g}）；膜材安全系数 {n(work['film']['sf'])}（要求 ≥ {self.req.film_sf:g}）。"
                   + (f"满足全部校核的最大允许风速为离地 10 m {self.maxw['speed_10']:.1f} m/s（{beaufort_level(self.maxw['speed_10'])} 级）。"
                      if self.maxw["scale"] > 0 else "静风下即不满足校核，没有允许风速。"))
-        ok, text = self.overall()
-        self.para(f"综合结论：{text}。", bold=True, color=GREEN if ok else RED)
+        state, text = self.overall()
+        self.para(f"综合结论：{text}。", bold=True, color=STATE_COLORS[state])
         self.table("主要设计指标一览", ["指标", "计算值", "要求", "判定"], self.key_indicators(), [5.6, 4.6, 3.4, 2.4])
         paragraph = self.para("关键词：", indent=False, bold=True, size=12)
         _set_run_font(paragraph.add_run("系留浮空器；浮力；缆绳平衡；风载荷；强度校核；安全系数"), CN_BODY, 12)
@@ -977,8 +971,8 @@ class Report:
         if film["stress"] is not None:
             self.para(f"膜材：运行超压 {film['operating_kpa'] * 1000:.0f} Pa 下膜应力 {film['stress'] * 50:.1f} N/5cm"
                       + (f"，折减后的膜材有效强度 {film['strength'] * 50:.1f} N/5cm。" if film["strength"] is not None else "；未输入膜材强度，未校核安全系数。"))
-        ok, text = self.overall()
-        self.para(f"校核结论：{text}。", bold=True, color=GREEN if ok else RED)
+        state, text = self.overall()
+        self.para(f"校核结论：{text}。", bold=True, color=STATE_COLORS[state])
         self.result_mooring()
 
     def _check_rows(self, case, sf_cable, sf_film, working):
@@ -1091,7 +1085,7 @@ class Report:
     def chapter_conclusion(self):
         self.heading(1, "5  结论与建议")
         self.heading(2, "5.1  结论")
-        ok, text = self.overall()
+        state, text = self.overall()
         mean = self.work["mean"]
         items = [f"总体结论：{text}。",
                  f"浮力：目标高度毛浮力 {self.gas['lift_governing_kg']:.1f} kgf，系统总重 {self.res['mass_total_kg']:.1f} kg，静净浮力 {self.res['static_net_kg']:.1f} kgf"
@@ -1118,7 +1112,7 @@ class Report:
             notes.append("未输入缆绳破断力，缆绳安全系数未校核。")
         self.bullets(notes or ["计算过程中没有产生风险提示。"])
         self.heading(2, "5.3  建议")
-        self.bullets(self.suggestions(ok))
+        self.bullets(self.suggestions(state == "ok"))
 
     def suggestions(self, ok):
         advice = []
@@ -1137,12 +1131,17 @@ class Report:
         for key, text in keyed:
             if any(key in item for item in failures):
                 advice.append(text)
+        if fan_failure(self.res.get("ballonet_fan")):
+            advice.append("副气囊风机补气能力不足：更换静压和风量足够的鼓风机，或在满足超压要求的前提下降低运行超压。")
         if self.maxw["scale"] > 0 and self.maxw["scale"] < 1.0:
             advice.append("最大允许风速低于设定工作风速：应降低工作风速要求，或按上述措施提高浮力与缆绳强度。")
         if ok:
             advice.append("设计满足全部校核。建议按最大允许风速制定运行风速红线，并对缆绳、膜材做定期检查与强度复核。")
             if self.maxw["scale"] > 0 and self.maxw["scale"] < 1.15:
                 advice.append("风速裕度较小，建议留出更大安全余量或采用更保守的工作风输入。")
+        unchecked = overall_status(self.res)["unchecked"]
+        if unchecked:
+            advice.append("补齐以下项目后才能给出合格结论：" + "；".join(unchecked) + "。")
         advice.append("本报告基于工程简化模型与所列输入；风阻系数、阵风与湍流参数宜用风洞/现场试验或站点实测数据校准后再用于最终定型。")
         return advice
 
@@ -1164,7 +1163,8 @@ class Report:
                 self.kv_table(f"{title}", rows, widths=(6.4, 6.0, 3.6))
         self.heading(1, "附录 B  假设与适用范围")
         self.bullets(["风速剖面、阵风系数按 GB 50009-2012 的地貌参数；梯度风高度以上的自由大气湍流强度为工程假设，需用站点实测数据校准。",
-                      "升力取白天最高气温（含日照过热），风压取夜间最低气温（空气密度最大），二者组合偏保守；气体升力不计过热增益。",
+                      "风压取夜间最低气温（空气密度最大）。能否升空按最小升力（滞空末期、含夜间过冷）判定；缆绳、绳组与拉点拉力取最小升力与"
+                      "最大升力（放飞初期、日照过热、无逸出）两端的较大值。",
                       "球体风阻系数不计阻力危机降阻；飞艇艇身按全湍流计算，不计层流段减阻。附件、欠压变形增量为工程假设值，风洞或试验数据始终优先。",
                       "缆绳按准静态分段平衡求解，不计缆绳振动、涡激与浮空器的动态响应；阵风按峰值动压（阵风系数 × 平均动压）等效。",
                       "膜应力采用薄膜理论，不计接缝、拉点处的应力集中，由接缝效率与载荷不均系数近似；氦气只考虑逸出与排出，不考虑补气。",

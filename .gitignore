@@ -84,6 +84,7 @@ venv/
 build/
 dist/
 *.log
+*.bak
 tests/shots_*/
 
 # 不随仓库发布：旧代码、第三方论文、与本项目无关的文件

@@ -1,0 +1,246 @@
+"""设计步骤导航、分步提示、“任务需求”汇总步骤，以及从校核矩阵定位到输入项。"""
+from html import escape
+
+from PyQt5.QtCore import QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap
+from PyQt5.QtWidgets import (QComboBox, QGridLayout, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea,
+                             QVBoxLayout, QWidget)
+
+import calc_controller
+import ui_layout
+from i18n import tr
+
+# 任务需求步骤里镜像的输入项：(键, 名称, 单位)；尺寸键随机型不同
+_MISSION_COMMON = (
+    ("TargetHeight", "目标高度", "m"),
+    ("CustomerLoad", "客户负载", "kg"),
+    ("StayDays", "滞空天数", "天"),
+    ("WindPressure", "工作风速", "m/s"),
+    ("SurvivalWind", "生存风速", "m/s"),
+    ("MoorWind", "锚泊风速", "m/s"),
+    ("WindTerrain", "地貌类别", ""),
+    ("Altitude", "场地海拔", "m"),
+    ("GroundTemperature", "场地温度", "℃"),
+    ("TempDiff", "昼夜温差", "℃"),
+    ("GasType", "举升气体", ""),
+)
+MISSION_FIELDS = {
+    "Sphere": (("Diameter", "球体直径", "m"),) + _MISSION_COMMON,
+    "AirShip": (("Length", "飞艇长度", "m"), ("DLRatio", "径长比", "")) + _MISSION_COMMON,
+}
+SIZE_KEYS = ("Diameter", "Length")
+BADGE_COLORS = {"fail": "#dc2626", "unchecked": "#ea580c", "warn": "#ca8a04", "ok": "#16a34a"}
+
+
+def field_widget(ui, prefix, key):
+    for suffix in ("LineEdit", "ComboBox"):
+        widget = getattr(ui, f"{prefix}{key}{suffix}", None)
+        if widget is not None:
+            return widget
+    return None
+
+
+def push_to_source(ui, prefix, key, text):
+    """把镜像输入框的内容写回原输入框；尺寸项同时标记为手动尺寸，避免被智能初选覆盖。"""
+    source = getattr(ui, f"{prefix}{key}LineEdit", None)
+    if source is None or source.text() == text:
+        return
+    source.setText(text)
+    if key in SIZE_KEYS:
+        (calc_controller.SphereSizeManualEdit if prefix == "Sphere" else calc_controller.AirShipSizeManualEdit)()
+
+
+def finish_size_edit(prefix, key):
+    if key in SIZE_KEYS:
+        (calc_controller.SphereSizeEditingFinished if prefix == "Sphere"
+         else calc_controller.AirShipSizeEditingFinished)()
+
+
+class MissionPage(QWidget):
+    """第一步：任务需求。这里的输入与各步骤中的原输入框双向同步。"""
+
+    def __init__(self, ui, prefix, on_smart_size, parent=None):
+        super().__init__(parent)
+        self.ui, self.prefix = ui, prefix
+        self._editors = []
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        outer.addLayout(grid)
+        row = 0
+        for key, label, unit in MISSION_FIELDS[prefix]:
+            source = field_widget(ui, prefix, key)
+            if source is None:
+                continue
+            if isinstance(source, QComboBox):
+                editor = QComboBox(self)
+                editor.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                editor.setMinimumContentsLength(10)
+                editor.activated.connect(lambda index, s=source: s.setCurrentIndex(index))
+            else:
+                editor = QLineEdit(self)
+                editor.textEdited.connect(lambda text, k=key: push_to_source(ui, prefix, k, text))
+                editor.editingFinished.connect(lambda k=key: finish_size_edit(prefix, k))
+            editor.setStyleSheet("min-width: 60px;")
+            editor.setProperty("missionKey", key)
+            name = QLabel(tr(label), self)
+            name.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            grid.addWidget(name, row, 0)
+            grid.addWidget(editor, row, 1)
+            grid.addWidget(QLabel(unit, self), row, 2)
+            self._editors.append((source, editor))
+            row += 1
+            if key in SIZE_KEYS:
+                button = QPushButton("按任务智能初选尺寸", self)
+                button.clicked.connect(lambda _=False: on_smart_size())
+                grid.addWidget(button, row, 1)
+                row += 1
+        grid.setColumnStretch(1, 1)
+        outer.addStretch(1)
+        self.sync()
+
+    def sync(self):
+        for source, editor in self._editors:
+            if isinstance(source, QComboBox):
+                items = [source.itemText(i) for i in range(source.count())]
+                if items != [editor.itemText(i) for i in range(editor.count())]:
+                    editor.clear()
+                    editor.addItems(items)
+                editor.setCurrentIndex(source.currentIndex())
+            elif not editor.hasFocus() and editor.text() != source.text():
+                editor.setText(source.text())
+
+
+def _badge(state):
+    pixmap = QPixmap(12, 12)
+    pixmap.fill(Qt.transparent)
+    if state in BADGE_COLORS:
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(BADGE_COLORS[state]))
+        painter.drawEllipse(1, 1, 10, 10)
+        painter.end()
+    return QIcon(pixmap)
+
+
+class StepNavigator(QListWidget):
+    """竖排设计步骤；每步前的圆点表示该步骤内输入项对应的最严重校核状态。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("StepNavigator")
+        self.setFixedWidth(132)
+        self.setIconSize(QSize(12, 12))
+        self.setStyleSheet("QListWidget#StepNavigator::item { padding: 2px; }"
+                           "QListWidget#StepNavigator::item:selected { background: #0284c7; color: white; }")
+
+    def set_steps(self, titles, states, current):
+        self.blockSignals(True)
+        if self.count() != len(titles):
+            self.clear()
+            self.addItems(titles)
+        for index, title in enumerate(titles):
+            item = self.item(index)
+            item.setText(title)
+            item.setIcon(_badge(states.get(index)))
+        # 随最长标题加宽（英文标题更长）
+        self.setFixedWidth(max(132, self.sizeHintForColumn(0) + 2 * self.frameWidth() + 4))
+        self.setCurrentRow(current)
+        self.blockSignals(False)
+
+
+class StepGuide(QLabel):
+    """输入区顶部的分步提示：本步填什么、还差什么；链接直达输入项。"""
+
+    linkRequested = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("StepGuide")
+        self.setTextFormat(Qt.RichText)
+        self.setWordWrap(True)
+        self.setStyleSheet("QLabel#StepGuide { background: #eff6ff; color: #1e3a8a; border: 1px solid #bfdbfe;"
+                           " border-radius: 6px; padding: 5px 8px; }")
+        self.linkActivated.connect(self.linkRequested.emit)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        # 换行标签在嵌套布局里不会自动按宽度取高，这里固定为实际换行后的高度
+        height = self.heightForWidth(self.width())
+        if height > 0 and height != self.maximumHeight():
+            self.setFixedHeight(height)
+
+    def set_content(self, title, text, actions, total, collapsed):
+        """actions 为本步骤（任务需求页为全部）待处理项，total 为全部待处理项数。"""
+        head = f"<b>{escape(title)}</b>"
+        toggle = f"<a href='toggle'>{'展开提示' if collapsed else '收起提示'}</a>"
+        if collapsed:
+            self.setText(f"{head} · 全部待处理 {total} 项　{toggle}")
+            self._fit()
+            return
+        def link(action):
+            title = escape(action["title"])
+            return f"<a href='go:{action['field_key']}'>{title}</a>" if action["field_key"] else title
+
+        lines = [f"{head}　{toggle}", escape(text)]
+        if actions and title.endswith(("任务需求", "Mission")):
+            first = actions[0]
+            hint = f"：{escape(first['steps'][0])}" if first["steps"] else ""
+            lines.append(f"<b>下一步</b> {link(first)}{hint}")
+            lines.append(f"共 {total} 项待处理，完整清单在下方校核矩阵右侧。")
+        elif actions:
+            lines.append(f"<b>本步待处理：</b>{'、'.join(link(a) for a in actions)}")
+        elif total:
+            lines.append(f"本步没有待处理项；其他步骤还有 {total} 项。")
+        else:
+            lines.append("<b>全部校核合格。</b>")
+        self.setText("<br>".join(lines))
+        self._fit()
+
+
+def step_of(sub_tabs, widget):
+    """widget 所在步骤页的下标；找不到返回 None。"""
+    for index in range(sub_tabs.count()):
+        page = sub_tabs.widget(index)
+        if page is widget or page.isAncestorOf(widget):
+            return index
+    return None
+
+
+def locate(ui, prefix, sub_tabs, key):
+    """切到输入项所在步骤，展开所属分节、滚动到可见并短暂高亮。"""
+    widget = field_widget(ui, prefix, key)
+    if widget is None:
+        return False
+    index = step_of(sub_tabs, widget)
+    if index is None:
+        return False
+    sub_tabs.setCurrentIndex(index)
+    for label, body in ui_layout._SECTIONS.get(prefix, []):
+        if body.isAncestorOf(widget):
+            ui_layout._set_section(label, body, True)
+    page = sub_tabs.widget(index)
+    scroll = page if isinstance(page, QScrollArea) else page.findChild(QScrollArea)
+
+    def reveal():
+        if scroll is not None:
+            scroll.ensureWidgetVisible(widget, 40, 60)
+        widget.setFocus(Qt.OtherFocusReason)
+
+    QTimer.singleShot(0, reveal)
+    if widget.property("_flash_style") is None:
+        widget.setProperty("_flash_style", widget.styleSheet())
+        widget.setStyleSheet("border: 2px solid #dc2626; background-color: #fff7ed; color: #111827;")
+
+        def restore():
+            widget.setStyleSheet(widget.property("_flash_style"))
+            widget.setProperty("_flash_style", None)
+
+        QTimer.singleShot(2000, restore)
+    return True

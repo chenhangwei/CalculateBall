@@ -5,7 +5,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
-from aerostat_model import CableSpec, analyze
+from aerostat_model import CableSpec, analyze, unchecked_in_case
 from aerostat_physics import KGF_PER_KN, kn_to_kg
 from resource_path import get_resource_path
 
@@ -366,6 +366,9 @@ def recommend_designs(
         schemes.append(scheme_c)
         advice = (f"共评估 {total} 个组合，找到 {len(feasible)} 个全部合格方案。"
                   f"最小合格体积 {scheme_a['volume']:.0f} m³，最高最大允许风速 {scheme_c['max_wind_10']:.1f} m/s（离地 10 m）。")
+        unchecked = unchecked_in_case(scheme_a["res"]["work"])
+        if unchecked:
+            advice += "注意：“合格”仅指已输入数据的项目，" + "、".join(unchecked) + "。"
     else:
         full_records.sort(key=lambda r: (0 if r["work_ok"] else 1, len(r["failures"]), r["volume"]))
         advice = ("当前扫描范围与所选缆绳大类下暂无同时满足工作风与生存风的方案。"

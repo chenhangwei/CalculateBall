@@ -46,7 +46,8 @@ def _value_of(widget):
     if isinstance(widget, QLineEdit):
         return widget.text()
     if isinstance(widget, QComboBox):
-        return widget.currentText()
+        import i18n
+        return i18n.to_zh(widget.currentText())
     return widget.isChecked()
 
 
@@ -80,7 +81,8 @@ def apply_payload(ui, payload):
     prefix = payload["kind"]
     widgets = input_widgets(ui, prefix)
     missing, unmatched = [], []
-    for name, value in payload["inputs"].items():
+    for name, value in sorted(payload["inputs"].items(), key=lambda item: item[0].endswith("SourceLineEdit")):
+        # 出处最后回填：改膜材/缆绳参数时会清空出处
         widget = widgets.get(name)
         if widget is None:
             missing.append(name)
