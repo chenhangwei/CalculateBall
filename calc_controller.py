@@ -720,7 +720,8 @@ def _show_ground(prefix, res):
         put(prefix, "Availability", "填场地年平均风速后给出")
         put(prefix, "StormHours", "—")
     else:
-        put(prefix, "Availability", f"{wind['days']:.0f} 天（风速 ≤ {wind['limit_v10']:.1f} m/s 的时间占 {wind['fraction']:.1%}）")
+        put(prefix, "Availability",
+            f"{wind['days']:.0f} 天（风速 ≤ {wind['limit_v10']:.1f} m/s（{beaufort_level(wind['limit_v10'])}级）的时间占 {wind['fraction']:.1%}）")
         mooring = "" if wind["hours_over_mooring"] is None else f"，超锚泊风 {wind['hours_over_mooring']:.2g} h/年"
         put(prefix, "StormHours", f"超生存风 {wind['hours_over_survival']:.2g} h/年{mooring}")
     dynamics = res.get("dynamics") or {}
@@ -1059,9 +1060,10 @@ def show_results(prefix, inp, res, geometry):
         wind_text = "无（静风即不满足）"
     else:
         level = beaufort_level(max_wind["speed_10"])
+        level_target = beaufort_level(max_wind["speed_target"])
         prefix_text = "≥ " if max_wind["unbounded"] else ""
         wind_text = (f"{prefix_text}离地10 m {max_wind['speed_10']:.1f} m/s（{level}级）；"
-                     f"目标高度 {max_wind['speed_target']:.1f} m/s")
+                     f"目标高度 {max_wind['speed_target']:.1f} m/s（{level_target}级）")
     put(prefix, "MaxWindSpeed", wind_text)
     max_tip = wind_text
     if not gas["alarms"] and max_wind["scale"] > 0:
@@ -1131,9 +1133,11 @@ def _push_diagrams(prefix, inp, res, geometry):
 
     target = inp.target_height
     z_max = max(math.ceil(target * 1.3 / 10.0) * 10.0, 30.0)
-    work_marks = [(10.0, "10 m：{v:.1f} m/s"), (target, "目标高度：{v:.1f} m/s")]
-    surv_marks = [(10.0, "10 m：{v:.1f} m/s")] + ([(survival["height"], "被压低到 " + f"{survival['height']:.0f} m：" + "{v:.1f} m/s")]
-                                                  if survival["blown_down"] else [(target, "目标高度：{v:.1f} m/s")])
+    work_marks = [(10.0, "10 m：{v:.1f} m/s（{level}级）"), (target, "目标高度：{v:.1f} m/s（{level}级）")]
+    surv_marks = [(10.0, "10 m：{v:.1f} m/s（{level}级）")] + (
+        [(survival["height"], "被压低到 " + f"{survival['height']:.0f} m：" + "{v:.1f} m/s（{level}级）")]
+        if survival["blown_down"] else [(target, "目标高度：{v:.1f} m/s（{level}级）")]
+    )
     zg = gradient_height(inp.terrain) if inp.work_wind.mode != MODE_TABLE else None
 
     def _gust_fn(profile):
@@ -1347,7 +1351,7 @@ def _make_candidate_builder(prefix):
     s_v10 = (base_inp.survival_wind or base_inp.work_wind).speed(10.0)
     summary = (
         f"非膜材总重 {payload_total:.1f} kg（客户负载 {customer:.1f} + 附件/绳组/其他 {payload_total - customer:.1f} kg）｜"
-        f"目标高度 {base_inp.target_height:.0f} m｜工作风(10m) {w_v10:.1f} m/s｜生存风(10m) {s_v10:.1f} m/s"
+        f"目标高度 {base_inp.target_height:.0f} m｜工作风(10m) {w_v10:.1f} m/s（{beaufort_level(w_v10)}级）｜生存风(10m) {s_v10:.1f} m/s（{beaufort_level(s_v10)}级）"
     )
     return make_inp, base_size, base_dl, base_inp.cable, summary
 

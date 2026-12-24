@@ -14,7 +14,7 @@ from aerostat_model import BOTTOM_ANGLE_WARNING_DEG
 from aerostat_physics import KGF_PER_KN
 from aerostat_sizing import list_cable_categories
 from aerostat_tail import naca00xx_profile
-from aerostat_wind import BEAUFORT_UPPER, beaufort_text
+from aerostat_wind import BEAUFORT_UPPER, beaufort_level, beaufort_text
 
 _DARK = {"on": False}
 
@@ -623,7 +623,7 @@ class WindCanvas(Canvas):
             _text(p, X(fn(z_max)) - 6, mt + 10 + 16 * index, name, t[color], "r", bold=True)
             for z, label in marks:
                 v = fn(z)
-                txt = label.format(v=v)
+                txt = label.format(v=v, level=beaufort_level(v))
                 tw = QFontMetricsF(p.font()).horizontalAdvance(txt)
                 p.setBrush(_color(t[color]))
                 p.setPen(QPen(_color(t["bg"]), 1.2))

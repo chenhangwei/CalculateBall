@@ -4,10 +4,11 @@ from html import escape
 from PyQt5.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt5.QtWidgets import (QComboBox, QGridLayout, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea,
-                             QVBoxLayout, QWidget)
+                             QToolButton, QVBoxLayout, QWidget)
 
 import calc_controller
 import ui_layout
+from aerostat_wind import beaufort_level, beaufort_name, beaufort_text
 from i18n import tr
 
 # 任务需求步骤里镜像的输入项：(键, 名称, 单位)；尺寸键随机型不同
@@ -29,7 +30,57 @@ MISSION_FIELDS = {
     "AirShip": (("Length", "飞艇长度", "m"), ("DLRatio", "径长比", "")) + _MISSION_COMMON,
 }
 SIZE_KEYS = ("Diameter", "Length")
+WIND_KEYS = ("WindPressure", "SurvivalWind", "MoorWind")
 BADGE_COLORS = {"fail": "#dc2626", "unchecked": "#ea580c", "warn": "#ca8a04", "ok": "#16a34a"}
+
+
+def wind_level_label(text, unit="m/s"):
+    """返回风速右侧显示的单位与蒲福风级文本，以及完整风级悬停说明。"""
+    try:
+        speed = float(str(text).strip())
+    except (TypeError, ValueError):
+        return unit, ""
+    if speed < 0:
+        return unit, ""
+    level = beaufort_level(speed)
+    return f"{unit} · {level}级 {beaufort_name(level)}", f"离地 10 m 对应：{beaufort_text(speed)}"
+
+
+def _attach_mirror_select_button(source, editor, on_after):
+    """若原输入框带有“…”数据库选取按钮，则在镜像输入框右侧挂接同名内嵌按钮。"""
+    src_btn = next((b for b in source.findChildren(QToolButton) if b.text() == "…"), None)
+    if src_btn is None:
+        return None
+    button = QToolButton(editor)
+    button.setText("…")
+    button.setToolTip(src_btn.toolTip())
+    button.setCursor(Qt.PointingHandCursor)
+    button.setStyleSheet(
+        "QToolButton { border: none; background: transparent; font-size: 14px; font-weight: bold; padding: 0px 2px; }"
+        "QToolButton:hover { background-color: rgba(66, 165, 245, 0.18); border-radius: 3px; }"
+    )
+    button.setFixedSize(QSize(18, 18))
+    editor.setTextMargins(0, 0, 22, 0)
+
+    def _reposition():
+        button.move(editor.width() - button.width() - 3, (editor.height() - button.height()) // 2)
+
+    orig_resize = editor.resizeEvent
+
+    def _on_resize(event):
+        if orig_resize:
+            orig_resize(event)
+        _reposition()
+
+    editor.resizeEvent = _on_resize
+
+    def _on_click():
+        src_btn.click()
+        on_after()
+
+    button.clicked.connect(_on_click)
+    QTimer.singleShot(0, _reposition)
+    return button
 
 
 def field_widget(ui, prefix, key):
@@ -63,6 +114,7 @@ class MissionPage(QWidget):
         super().__init__(parent)
         self.ui, self.prefix = ui, prefix
         self._editors = []
+        self._wind_labels = []
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
         grid = QGridLayout()
@@ -74,6 +126,7 @@ class MissionPage(QWidget):
             source = field_widget(ui, prefix, key)
             if source is None:
                 continue
+            unit_lbl = QLabel(unit, self)
             if isinstance(source, QComboBox):
                 editor = QComboBox(self)
                 editor.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -83,13 +136,33 @@ class MissionPage(QWidget):
                 editor = QLineEdit(self)
                 editor.textEdited.connect(lambda text, k=key: push_to_source(ui, prefix, k, text))
                 editor.editingFinished.connect(lambda k=key: finish_size_edit(prefix, k))
+                if key in WIND_KEYS:
+                    unit_lbl.setStyleSheet("color: #475569;")
+                    self._wind_labels.append((source, editor, unit_lbl, unit))
+                    editor.textChanged.connect(
+                        lambda text, lbl=unit_lbl, u=unit: self._update_wind_badge(lbl, text, u)
+                    )
+
+                def _sync_from_source(text, ed=editor, s=source):
+                    if not ed.hasFocus() and ed.text() != text:
+                        ed.setText(text)
+
+                source.textChanged.connect(_sync_from_source)
+
+                def _after_pick(ed=editor, s=source):
+                    if ed.text() != s.text():
+                        ed.setText(s.text())
+
+                _attach_mirror_select_button(source, editor, _after_pick)
             editor.setStyleSheet("min-width: 60px;")
             editor.setProperty("missionKey", key)
+            if source.toolTip():
+                editor.setToolTip(source.toolTip())
             name = QLabel(tr(label), self)
             name.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             grid.addWidget(name, row, 0)
             grid.addWidget(editor, row, 1)
-            grid.addWidget(QLabel(unit, self), row, 2)
+            grid.addWidget(unit_lbl, row, 2)
             self._editors.append((source, editor))
             row += 1
             if key in SIZE_KEYS:
@@ -101,6 +174,12 @@ class MissionPage(QWidget):
         outer.addStretch(1)
         self.sync()
 
+    @staticmethod
+    def _update_wind_badge(label, text, unit):
+        display, tip = wind_level_label(text, unit)
+        label.setText(display)
+        label.setToolTip(tip)
+
     def sync(self):
         for source, editor in self._editors:
             if isinstance(source, QComboBox):
@@ -111,6 +190,10 @@ class MissionPage(QWidget):
                 editor.setCurrentIndex(source.currentIndex())
             elif not editor.hasFocus() and editor.text() != source.text():
                 editor.setText(source.text())
+            if source.toolTip() and editor.toolTip() != source.toolTip():
+                editor.setToolTip(source.toolTip())
+        for source, editor, unit_lbl, unit in self._wind_labels:
+            self._update_wind_badge(unit_lbl, editor.text() or source.text(), unit)
 
 
 def _badge(state):

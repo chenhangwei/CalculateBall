@@ -317,8 +317,16 @@ class _QuickInputHUD(_TranslucentHUD):
             ed.setFixedWidth(84)
             u_lbl = QLabel(unit, self._body)
             u_lbl.setStyleSheet("color: #64748b; font-size: 8pt;")
+            if key in workflow.WIND_KEYS:
+                disp, tip = workflow.wind_level_label(src.text(), unit)
+                u_lbl.setText(disp)
+                u_lbl.setToolTip(tip)
 
-            def _to_src(txt, k=key, p=prefix):
+            def _to_src(txt, k=key, p=prefix, ul=u_lbl, u=unit):
+                if k in workflow.WIND_KEYS:
+                    disp, tip = workflow.wind_level_label(txt, u)
+                    ul.setText(disp)
+                    ul.setToolTip(tip)
                 if self._syncing:
                     return
                 self._syncing = True
@@ -334,7 +342,7 @@ class _QuickInputHUD(_TranslucentHUD):
             self._body_lay.addWidget(lbl, r, 0)
             self._body_lay.addWidget(ed, r, 1)
             self._body_lay.addWidget(u_lbl, r, 2)
-            self._rows.append((key, src, ed))
+            self._rows.append((key, src, ed, u_lbl, unit))
         self.adjustSize()
 
     def sync_values(self):
@@ -342,9 +350,13 @@ class _QuickInputHUD(_TranslucentHUD):
             return
         self._syncing = True
         try:
-            for _, src, ed in self._rows:
+            for key, src, ed, u_lbl, unit in self._rows:
                 if not ed.hasFocus() and ed.text() != src.text():
                     ed.setText(src.text())
+                if key in workflow.WIND_KEYS:
+                    disp, tip = workflow.wind_level_label(ed.text() or src.text(), unit)
+                    u_lbl.setText(disp)
+                    u_lbl.setToolTip(tip)
         finally:
             self._syncing = False
 

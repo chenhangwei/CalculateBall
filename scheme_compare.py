@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import (QAbstractItemView, QDialog, QFileDialog, QHBoxLayou
 import calc_controller
 import page_state
 from aerostat_physics import KGF_PER_KN
+from aerostat_wind import beaufort_level
 from check_matrix import build_matrix, controlling_text
 
 _STATE = {"ok": "合格", "pending": "待完善", "fail": "不合格"}
@@ -43,7 +44,9 @@ def snapshot(ui, prefix, name):
         ("缆绳安全系数·工作", _num(work["cable_sf"], 2)),
         ("缆绳安全系数·生存", _num(survival["cable_sf"], 2)),
         ("膜材安全系数·工作", _num(work["film"]["sf"], 2)),
-        ("最大允许风速 m/s（10 m）", _num(res["max_wind"]["speed_10"] if res["max_wind"]["scale"] > 0 else 0.0)),
+        ("最大允许风速 m/s（10 m）",
+         f"{res['max_wind']['speed_10']:.1f}（{beaufort_level(res['max_wind']['speed_10'])}级）"
+         if res["max_wind"]["scale"] > 0 else "0.0（0级）"),
         ("锚点悬链角 °", _num(work["mean"]["angle_deg"]) if work["mean"]["flyable"] else "拖地"),
         ("水平漂移 m", _num(work["mean"]["drift"], 0) if work["mean"]["flyable"] else "—"),
         ("配平攻角 °", _num(work["trim_aoa_deg"]) if prefix == "AirShip" else "—"),

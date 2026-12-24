@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBo
                              QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget)
 
 from aerostat_tail import AIRFOIL_OPTIONS, FIN_LAYOUT_OPTIONS, FIN_STRUCTURE_OPTIONS, FIN_TRIM_OPTIONS, load_tail_tubes
-from aerostat_wind import TERRAIN_OPTIONS, WIND_MODES
+from aerostat_wind import TERRAIN_OPTIONS, WIND_MODES, beaufort_level, beaufort_name, beaufort_text
 from Airship import HULL_PROFILE_OPTIONS
 from diagrams import DiagramPanel
 from ui_tips import apply_tips
@@ -1218,6 +1218,7 @@ def build_page(ui, prefix, recalc):
 
     for widget in page.findChildren(QLineEdit):
         widget.setMinimumWidth(0)
+    _attach_wind_level_badges(ui, prefix, rows)
     missing = apply_tips(ui, page, prefix)
     if missing:
         logging.warning(f"以下控件缺少悬停提示：{', '.join(missing)}")
@@ -1246,6 +1247,44 @@ def build_page(ui, prefix, recalc):
     scroll.setWidget(body)
     root.addWidget(scroll, 1)
     return rows
+
+
+WIND_SPEED_KEYS = (
+    "WindPressure", "SurvivalWind", "MoorWind", "MeanWindSpeed", "MeasWind", "ThermalWind",
+    "SpeedTarget", "SurvSpeedTarget", "MoorSpeed",
+)
+
+
+def _format_wind_unit(text, base_unit="m/s"):
+    try:
+        speed = float(str(text).strip())
+    except (TypeError, ValueError):
+        return base_unit, ""
+    if speed < 0:
+        return base_unit, ""
+    level = beaufort_level(speed)
+    return f"{base_unit} · {level}级 {beaufort_name(level)}", f"对应蒲福风级：{beaufort_text(speed)}"
+
+
+def _attach_wind_level_badges(ui, prefix, rows):
+    """为所有风速输入/只读字段的右侧单位标签自动附加实时蒲福风级。"""
+    for key in WIND_SPEED_KEYS:
+        row = rows.get(key)
+        field = getattr(ui, f"{prefix}{key}LineEdit", None)
+        if row is None or field is None:
+            continue
+        unit_lbl = _unit_label(row, field)
+        if unit_lbl is None:
+            continue
+        base_unit = (unit_lbl.text() or "m/s").split("·", 1)[0].strip() or "m/s"
+
+        def _refresh(text, lbl=unit_lbl, unit=base_unit):
+            display, tip = _format_wind_unit(text, unit)
+            lbl.setText(display)
+            lbl.setToolTip(tip)
+
+        field.textChanged.connect(_refresh)
+        _refresh(field.text())
 
 
 def update_wind_mode_rows(ui, prefix, rows, mode_index):

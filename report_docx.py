@@ -455,7 +455,8 @@ class Report:
             ("锚点悬链角 · 工作风", f"{n(mean['angle_deg'], 1)}°" if mean["flyable"] else "拖地",
              f"≥ {req.min_angle_deg:g}°" if req.min_angle_deg > 0 else "不拖地", "合格" if self._angle_ok() else "不合格"),
             ("最大允许风速（离地 10 m）", f"{n(self.maxw['speed_10'], 1)} m/s（{beaufort_level(self.maxw['speed_10'])} 级）"
-             if self.maxw["scale"] > 0 else "无（静风即不合格）", f"≥ {work['wind']['speed_10']:.1f} m/s",
+             if self.maxw["scale"] > 0 else "无（静风即不合格）",
+             f"≥ {work['wind']['speed_10']:.1f} m/s（{beaufort_level(work['wind']['speed_10'])} 级）",
              "合格" if self.maxw["scale"] >= 1.0 else "不合格"),
         ]
         return rows
@@ -559,8 +560,10 @@ class Report:
                            ("生存风廓线（高度:风速）", self.u("SurvivalWindTable") or "（同工作风）", "m : m/s")]
         else:
             where = "离地 10 m" if work_wind.mode == 0 else "目标高度"
-            wind_items += [(f"工作风速（{where}）", n(work_wind.speed_ref, 1), "m/s"),
-                           (f"生存风速（{where}）", n(surv_wind.speed_ref, 1), "m/s")]
+            wind_items += [
+                (f"工作风速（{where}）", f"{n(work_wind.speed_ref, 1)}（{beaufort_level(work_wind.speed_ref)}级）", "m/s"),
+                (f"生存风速（{where}）", f"{n(surv_wind.speed_ref, 1)}（{beaufort_level(surv_wind.speed_ref)}级）", "m/s"),
+            ]
         wind_items += [("地面粗糙度", inp.terrain, "—"),
                        ("阵风系数", "自动（GB 50009，随高度变化）" if inp.gust_override is None else f"{inp.gust_override:g}（定值）", "—"),
                        ("自由大气湍流强度", n(inp.free_turbulence, 3), "—")]
@@ -628,7 +631,9 @@ class Report:
         spec = inp.mooring
         if spec is not None:
             rows.append("锚泊工况")
-            rows += [("锚泊风速（离地 10 m）", n(spec.wind.speed(10.0), 1), "m/s"), ("锚泊计算高度", n(spec.height, 1), "m")]
+            rows += [("锚泊风速（离地 10 m）",
+                      f"{n(spec.wind.speed(10.0), 1)}（{beaufort_level(spec.wind.speed(10.0))}级）", "m/s"),
+                     ("锚泊计算高度", n(spec.height, 1), "m")]
             if spec.mode == "sphere":
                 rows.append(("锚泊绳对地夹角", n(spec.rope_angle_deg, 0), "°"))
             rows += [(s.label, f"{s.count} {'个' if s.is_pull else '根'}，"
@@ -1095,7 +1100,8 @@ class Report:
             return
         prefix = "不低于 " if mw["unbounded"] else ""
         self.para(f"满足工作风全部校核的最大允许风速：离地 10 m 处 {prefix}{mw['speed_10']:.1f} m/s（{beaufort_text(mw['speed_10'])}），"
-                  f"目标高度处 {prefix}{mw['speed_target']:.1f} m/s。当前工作风离地 10 m 风速为 {self.work['wind']['speed_10']:.1f} m/s，"
+                  f"目标高度处 {prefix}{mw['speed_target']:.1f} m/s（{beaufort_level(mw['speed_target'])} 级）。"
+                  f"当前工作风离地 10 m 风速为 {self.work['wind']['speed_10']:.1f} m/s（{beaufort_level(self.work['wind']['speed_10'])} 级），"
                   f"风速裕度 {100 * (mw['scale'] - 1):.0f}%。" + ("" if mw["scale"] >= 1.0 else "最大允许风速低于设定工作风，工作风校核不通过。"))
 
     def result_matrix(self):
@@ -1239,7 +1245,7 @@ class Report:
                    table_rows, [2.0, 1.2, 2.1, 2.1, 2.1, 2.4, 1.6, 2.5], size=9)
         failing = next((r for r in rows if not r["ok"]), None)
         if failing is not None and failing["speed_10"] > 0:
-            self.para(f"在计算范围内，离地 10 m 风速达到 {failing['speed_10']:.1f} m/s 附近时校核开始不通过。")
+            self.para(f"在计算范围内，离地 10 m 风速达到 {failing['speed_10']:.1f} m/s（{beaufort_level(failing['speed_10'])} 级）附近时校核开始不通过。")
 
     def result_sweep(self, number):
         self.heading(2, f"4.{number}  设计选型曲线")

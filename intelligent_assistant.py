@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollAr
 
 from aerostat_model import BOTTOM_ANGLE_WARNING_DEG, _evaluate_case, overall_status
 from aerostat_physics import KGF_PER_KN, kn_to_kg
-from aerostat_wind import WindField
+from aerostat_wind import WindField, beaufort_level
 from diagrams import Canvas, _color, _dashed, _nice_step, _text, _theme
 from i18n import tr
 
@@ -182,7 +182,8 @@ def analyze_design(prefix, inp, res, geometry):
         insights.append(("warning", "结论待完善", "；".join(status["unchecked"]), None, ""))
 
     if not insights:
-        mw_txt = f"最大允许 10m 风速 {max_wind['speed_10']:.1f} m/s，" if max_wind else ""
+        mw_txt = (f"最大允许 10m 风速 {max_wind['speed_10']:.1f} m/s（{beaufort_level(max_wind['speed_10'])}级），"
+                  if max_wind else "")
         insights.append(("ok", "当前方案各项校核均衡良好",
                          f"{mw_txt}可通过“多尺寸选型”进一步探索最经济尺寸。",
                          "open_sizing_dialog", "探索多尺寸选型包络"))
@@ -304,10 +305,10 @@ class AssistantPanel(QWidget):
 
 
 class WindSensitivityCanvas(Canvas):
-    """风速敏感性实时趋势图：横轴为 10m 风速，纵轴展示缆绳安全系数与高度/漂移变化趋势。"""
+    """风速敏感性实时趋势图：横轴为 10m 风速（含风级），纵轴展示缆绳安全系数与高度/漂移变化趋势。"""
 
     def __init__(self):
-        super().__init__(240, "输入参数后自动生成风速敏感性趋势曲线")
+        super().__init__(268, "输入参数后自动生成风速敏感性趋势曲线")
 
     def build_from_inputs(self, inp, res):
         """基于当前 DesignInputs 快速扫描 11 个风速点生成趋势数据。"""
@@ -336,6 +337,7 @@ class WindSensitivityCanvas(Canvas):
             heights.append(wk["height"] if flyable else 0.0)
             drifts.append(wk["mean"]["drift"] if flyable else 0.0)
 
+        w_mean, s_mean = res["work"]["mean"], res["survival"]["mean"]
         self.set_data({
             "speeds": speeds,
             "sfs": sfs,
@@ -344,6 +346,12 @@ class WindSensitivityCanvas(Canvas):
             "work_v": w_speed10,
             "surv_v": s_speed10,
             "max_v": max_w10,
+            "work_sf": res["work"].get("cable_sf"),
+            "surv_sf": res["survival"].get("cable_sf"),
+            "work_h": res["work"]["height"] if w_mean["flyable"] else 0.0,
+            "work_drift": w_mean["drift"] if w_mean["flyable"] else 0.0,
+            "surv_h": res["survival"]["height"] if s_mean["flyable"] else 0.0,
+            "surv_drift": s_mean["drift"] if s_mean["flyable"] else 0.0,
             "req_work": inp.requirements.cable_sf,
             "req_surv": inp.requirements.survival_sf,
             "target_h": inp.target_height,
@@ -354,8 +362,8 @@ class WindSensitivityCanvas(Canvas):
         speeds = d["speeds"]
         if len(speeds) < 2:
             return
-        gap = 46
-        ml, mr, mt, mb = 56, 26, 30, 38
+        gap = 52
+        ml, mr, mt, mb = 58, 28, 44, 44
         pw = (w - ml - mr - gap) / 2.0
         ah = h - mt - mb
         if pw < 80 or ah < 50:
@@ -366,6 +374,11 @@ class WindSensitivityCanvas(Canvas):
         def X(left, v):
             return left + (v - v_lo) / max(v_hi - v_lo, 1e-6) * pw
 
+        def _dot(cx, cy, col):
+            p.setBrush(_color(col))
+            p.setPen(QPen(_color(t["bg"]), 1.2))
+            p.drawEllipse(QPointF(cx, cy), 3.6, 3.6)
+
         # 左图：缆绳安全系数随风速衰减曲线
         known = [(v, sf) for v, sf in zip(speeds, d["sfs"]) if sf is not None]
         sf_cap = max([d["req_work"] * 1.8, d["req_surv"] * 1.8] + [min(sf, 12.0) for _, sf in known])
@@ -374,7 +387,8 @@ class WindSensitivityCanvas(Canvas):
         def Y1(val):
             return mt + ah - min(val, sf_cap) / sf_cap * ah
 
-        _text(p, ml, mt - 14, "缆绳安全系数 vs 10m风速", t["fg"], bold=True)
+        _text(p, ml, mt - 26, "缆绳安全系数 SF vs 10m风速", t["fg"], bold=True)
+        _text(p, ml, mt - 11, "绿线为安全系数（越高越安全，虚线为规范下限）", t["muted"], size=8)
         step = _nice_step(sf_cap, 4)
         yv = 0.0
         while yv <= sf_cap + 1e-9:
@@ -382,9 +396,9 @@ class WindSensitivityCanvas(Canvas):
             _text(p, ml - 6, Y1(yv), f"{yv:g}", t["muted"], "r")
             yv += step
         _dashed(p, ml, Y1(d["req_work"]), ml + pw, Y1(d["req_work"]), t["work"], 1.4)
-        _text(p, ml + pw - 2, Y1(d["req_work"]) - 8, f"工作要求 {d['req_work']:g}", t["work"], "r")
+        _text(p, ml + pw - 2, Y1(d["req_work"]) - 8, f"工作要求 {d['req_work']:g}", t["work"], "r", size=8)
         _dashed(p, ml, Y1(d["req_surv"]), ml + pw, Y1(d["req_surv"]), t["surv"], 1.4)
-        _text(p, ml + pw - 2, Y1(d["req_surv"]) + 9, f"生存要求 {d['req_surv']:g}", t["surv"], "r")
+        _text(p, ml + pw - 2, Y1(d["req_surv"]) + 9, f"生存要求 {d['req_surv']:g}", t["surv"], "r", size=8)
 
         path1 = QPainterPath()
         for i, (v, sf) in enumerate(known):
@@ -395,20 +409,34 @@ class WindSensitivityCanvas(Canvas):
         p.drawPath(path1)
         if not known:
             _text(p, ml + pw / 2.0, mt + ah / 2.0, "未输入缆绳破断力，安全系数未校核", t["warn"], "c", bold=True)
+        else:
+            for v, sf, col in ((d["work_v"], d.get("work_sf"), t["work"]), (d["surv_v"], d.get("surv_sf"), t["surv"])):
+                if sf is not None and v_lo <= v <= v_hi:
+                    cx, cy = X(ml, v), Y1(sf)
+                    _dot(cx, cy, col)
+                    dy = -10 if cy > mt + 24 else 12
+                    _text(p, cx + 4, cy + dy, f"SF={sf:.2f}", col, "l", bold=True, size=8)
 
         # 右图：实际高度与水平漂移随风速变化
         ml2 = ml + pw + gap
-        z_cap = max([d["target_h"] * 1.15] + d["heights"] + d["drifts"] + [10.0])
+        z_cap = max([d["target_h"] * 1.28] + d["heights"] + d["drifts"] + [10.0])
 
         def Y2(val):
             return mt + ah - min(val, z_cap) / z_cap * ah
 
-        _text(p, ml2, mt - 14, "高度(蓝) & 水平漂移(橙) vs 10m风速", t["fg"], bold=True)
+        _text(p, ml2, mt - 26, "实际高度(蓝) & 水平漂移(橙) [单位: m]", t["fg"], bold=True)
+        min_h = min(d["heights"]) if d["heights"] else d["target_h"]
+        if min_h >= d["target_h"] * 0.99:
+            status_hint = f"缆长锁定工作风 · 全程稳在 {d['target_h']:.0f}m，未被压低"
+        else:
+            status_hint = f"缆长锁定工作风 · 生存风压低至 {d.get('surv_h', min_h):.0f}m（目标 {d['target_h']:.0f}m）"
+        _text(p, ml2, mt - 11, status_hint, t["muted"], size=8)
+
         step2 = _nice_step(z_cap, 4)
         yv = 0.0
         while yv <= z_cap + 1e-9:
             _dashed(p, ml2, Y2(yv), ml2 + pw, Y2(yv), t["grid"], 0.8)
-            _text(p, ml2 - 6, Y2(yv), f"{yv:g}", t["muted"], "r")
+            _text(p, ml2 - 6, Y2(yv), f"{yv:g}m", t["muted"], "r")
             yv += step2
 
         for arr, col in ((d["heights"], t["work"]), (d["drifts"], t["warn"])):
@@ -417,17 +445,48 @@ class WindSensitivityCanvas(Canvas):
                 pt = QPointF(X(ml2, v), Y2(val))
                 path2.moveTo(pt) if i == 0 else path2.lineTo(pt)
             p.setPen(QPen(_color(col), 2.2))
+            p.setBrush(Qt.NoBrush)
             p.drawPath(path2)
 
-        # 标记工作风、生存风竖线 + X 轴刻度
+        # 在工作风、生存风交点标注实际高度与漂移数值
+        for v, hv, dv, col in (
+            (d["work_v"], d.get("work_h"), d.get("work_drift"), t["work"]),
+            (d["surv_v"], d.get("surv_h"), d.get("surv_drift"), t["surv"]),
+        ):
+            if v_lo <= v <= v_hi:
+                cx = X(ml2, v)
+                if hv is not None:
+                    cy_h = Y2(hv)
+                    _dot(cx, cy_h, t["work"])
+                    dy_h = -10 if cy_h > mt + 24 else 12
+                    _text(p, cx + 4, cy_h + dy_h, f"高{hv:.0f}m", t["work"], "l", bold=True, size=8)
+                if dv is not None:
+                    cy_d = Y2(dv)
+                    _dot(cx, cy_d, t["warn"])
+                    dy_d = -10 if cy_d > mt + 24 else 12
+                    if hv is not None and abs((cy_d + dy_d) - (Y2(hv) + (-10 if Y2(hv) > mt + 24 else 12))) < 12:
+                        dy_d = 12 if dy_d < 0 else -10
+                    _text(p, cx + 4, cy_d + dy_d, f"漂{dv:.0f}m", t["warn"], "l", bold=True, size=8)
+
+        # 标记工作风、生存风竖线（含风速与风级）+ X 轴刻度（含风级）
         for left in (ml, ml2):
-            for v, col, lbl in ((d["work_v"], t["work"], "工作"), (d["surv_v"], t["surv"], "生存")):
+            wx = X(left, d["work_v"]) if v_lo <= d["work_v"] <= v_hi else None
+            sx = X(left, d["surv_v"]) if v_lo <= d["surv_v"] <= v_hi else None
+            close = wx is not None and sx is not None and abs(sx - wx) < 88
+            for v, col, lbl, row_idx in (
+                (d["work_v"], t["work"], "工作", 0),
+                (d["surv_v"], t["surv"], "生存", 1 if close else 0),
+            ):
                 if v_lo <= v <= v_hi:
                     xx = X(left, v)
                     _dashed(p, xx, mt, xx, mt + ah, col, 1.1)
-                    _text(p, xx, mt + 8, lbl, col, "c")
+                    tag = f"{lbl} {v:.0f}m/s({beaufort_level(v)}级)"
+                    align = "l" if xx - left < 45 else ("r" if left + pw - xx < 45 else "c")
+                    _text(p, xx, mt + 8 + row_idx * 12, tag, col, align, size=8)
             p.setPen(QPen(_color(t["fg"]), 1.2))
             p.drawLine(QPointF(left, mt + ah), QPointF(left + pw, mt + ah))
             for k in range(5):
                 vv = v_lo + (v_hi - v_lo) * k / 4.0
-                _text(p, X(left, vv), mt + ah + 14, f"{vv:.0f}m/s", t["muted"], "c")
+                xx = X(left, vv)
+                _text(p, xx, mt + ah + 14, f"{vv:.0f}m/s", t["muted"], "c", size=8)
+                _text(p, xx, mt + ah + 27, f"{beaufort_level(vv)}级", t["muted"], "c", size=7.5)

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from advanced_dynamics import MIN_LATERAL_DAMPING
 from aerostat_model import overall_status, req_sf_film
 from aerostat_physics import KGF_PER_KN, kn_to_kg
+from aerostat_wind import beaufort_level
 
 CASES = (("work", "工作风"), ("survival", "生存风"), ("mooring", "锚泊"))
 STATE_TEXT = {"ok": "合格", "warn": "注意", "unchecked": "未校核", "fail": "不合格", "na": "不适用"}
@@ -204,7 +205,8 @@ def _case_cells(inp, case, working):
 
 def _mooring_cells(inp, moor):
     cells = {"lift": Cell("ok", f"净浮力 {kn_to_kg(moor['net_lift']):.0f} kgf", None, "MoorWind",
-                          [f"锚泊风 {moor['speed']:.1f} m/s，风阻 {kn_to_kg(moor['drag']):.0f} kgf"])}
+                          [f"锚泊风 {moor['speed']:.1f} m/s（{beaufort_level(moor['speed'])}级），"
+                           f"风阻 {kn_to_kg(moor['drag']):.0f} kgf"])}
     cells["ropes"] = _stage_cell([r for r in moor["stages"] if not r["is_pull"]], rope_field)
     cells["pull"] = _stage_cell([r for r in moor["stages"] if r["is_pull"]], rope_field)
     if not moor["stages"]:
@@ -396,7 +398,8 @@ def build_matrix(inp, res, tail=None):
         enough = max_wind["scale"] >= 1.0
         cells["work"]["wind"] = Cell(
             "ok" if enough else ("fail" if status["state"] == "fail" else "warn"),
-            f"{speed:.1f} m/s，需 ≥ {work_v10:.1f}", max_wind["scale"] - 1.0, "WindPressure",
+            f"{speed:.1f} m/s（{beaufort_level(speed)}级），需 ≥ {work_v10:.1f}（{beaufort_level(work_v10)}级）",
+            max_wind["scale"] - 1.0, "WindPressure",
             ["满足全部工作风校核的最大风速（离地 10 m），与设定工作风速比较"])
 
     keys = [key for key in ROW_LABELS if any(key in cells[case] for case, _ in CASES)]
