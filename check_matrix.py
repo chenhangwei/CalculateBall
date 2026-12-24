@@ -5,6 +5,7 @@
 """
 from dataclasses import dataclass, field
 
+from advanced_dynamics import MIN_LATERAL_DAMPING
 from aerostat_model import overall_status, req_sf_film
 from aerostat_physics import KGF_PER_KN, kn_to_kg
 
@@ -13,9 +14,13 @@ STATE_TEXT = {"ok": "合格", "warn": "注意", "unchecked": "未校核", "fail"
 _SEVERITY = {"na": 0, "ok": 1, "warn": 2, "unchecked": 3, "fail": 4}
 ROW_LABELS = {
     "lift": "升空与缆绳姿态",
+    "drift": "水平漂移范围",
+    "pitch": "载荷俯仰角",
     "trim": "俯仰配平",
     "yaw": "偏航静稳定",
+    "sway": "横摆—偏航动稳定",
     "cable": "主系留缆强度",
+    "fatigue": "主缆张力疲劳",
     "gust": "阵风动态响应",
     "ropes": "绳组强度",
     "pull": "拉点强度",
@@ -24,6 +29,10 @@ ROW_LABELS = {
     "wrinkle": "艇身抗起皱",
     "gas": "气体与副气囊",
     "fan": "副气囊风机",
+    "valve": "副气囊排气阀",
+    "fault": "压力系统故障",
+    "tear": "膜材裂口容限",
+    "weather": "雨雪冰增重",
     "winch": "系留绞车",
     "anchor": "系留点配重",
     "power": "系留供电缆",
@@ -48,8 +57,18 @@ class Cell:
 
 def classify(text):
     """按校核提示文字归到矩阵行。"""
-    if "动态放大" in text:
+    if text.startswith("雨雪冰"):
+        return "weather"
+    if text.startswith("压力系统故障"):
+        return "fault"
+    if "动态放大" in text or "阵风中" in text:
         return "gust"
+    if "漂移半径" in text:
+        return "drift"
+    if "载荷允许" in text:
+        return "pitch"
+    if "最低高度" in text or "风压到地面" in text:
+        return "lift"
     if "绞车" in text:
         return "winch"
     if "地锚" in text:
@@ -117,14 +136,32 @@ def _case_cells(inp, case, working):
     mean, film = case["mean"], case["film"]
     cells = {}
 
+    size_field = "Diameter" if inp.shape == "sphere" else "Length"
     if mean["flyable"]:
         angle = mean["angle_deg"]
-        margin = angle / req.min_angle_deg - 1.0 if working and req.min_angle_deg > 0 else None
-        cells["lift"] = Cell("ok", f"悬链角 {angle:.1f}°", margin, "Diameter" if inp.shape == "sphere" else "Length")
-        cells["lift"].detail = [f"锚点悬链角 {angle:.1f}°，缆长 {mean['cable_length']:.0f} m，"
+        limited = working and req.min_angle_deg > 0
+        margin = angle / req.min_angle_deg - 1.0 if limited else None
+        text = f"离地角 {angle:.1f}°，需 ≥ {req.min_angle_deg:g}" if limited else f"悬链角 {angle:.1f}°"
+        cells["lift"] = Cell("ok", text, margin, size_field)
+        cells["lift"].detail = [f"锚点悬链角 {angle:.1f}°（缆绳偏角 {90.0 - angle:.1f}°），缆长 {mean['cable_length']:.0f} m，"
                                 f"水平漂移 {mean['drift']:.0f} m（能否悬空按最小升力判定）"]
+        if case["blown_down"]:
+            cells["lift"].detail.append(f"缆长固定，浮空器高度由 {inp.target_height:.0f} m 降到 {case['height']:.1f} m")
     else:
-        cells["lift"] = Cell("warn", "缆绳拖地", None, "Diameter" if inp.shape == "sphere" else "Length")
+        cells["lift"] = Cell("warn", "缆绳拖地", None, size_field)
+    if not working and case["blown_down"] and case["height"] <= 1.0:
+        cells["lift"] = Cell("warn", "压到地面", None, size_field)
+
+    reach = case.get("reach_m")
+    if req.max_drift_m > 0 and reach is not None:
+        cells["drift"] = Cell("ok", f"{reach:.0f} m，需 ≤ {req.max_drift_m:g}",
+                              req.max_drift_m / reach - 1.0 if reach > 0 else None, "MaxDrift",
+                              [f"缆绳连接点水平漂移 {mean['drift']:.0f} m + 囊体半长；风向改变时按该半径扫过一圈"])
+    pitch = case.get("pitch_deg")
+    if pitch is not None:
+        cells["pitch"] = Cell("ok", f"{case['pitch_wind']} {pitch:+.1f}°，需 ±{req.max_pitch_deg:g} 内",
+                              req.max_pitch_deg / abs(pitch) - 1.0 if pitch else None, "MaxPitch",
+                              ["静风与工作风平均风速两端配平角中偏离较大者，不含阵风引起的俯仰摆动"])
 
     if case.get("trim_aoa_deg") is not None and inp.shape == "airship":
         cells["trim"] = Cell("ok", f"配平 {case['trim_aoa_deg']:+.1f}°", None, "TetherPointPos",
@@ -179,7 +216,7 @@ def _mooring_cells(inp, moor):
 def _fan_cell(fan):
     need, have = fan["q_req_m3_h"], fan["q_avail_m3_h"]
     state = "ok" if fan["fan_ok"] else "fail"
-    detail = [f"需求取下降补气 {fan['q_req_descent_m3_h']:.0f} 与过云骤冷 {fan['q_req_cooling_m3_h']:.0f} m³/h 的较大值；"
+    detail = [f"需求 = 下降补气 {fan['q_req_descent_m3_h']:.0f} + 过云骤冷 {fan['q_req_cooling_m3_h']:.0f} m³/h；"
               f"运行超压 {fan['operating_kpa'] * 1000:.0f} Pa 下可出风 {have:.0f} m³/h"]
     if have <= 0:
         return Cell(state, f"静压 {fan['p_max_kpa'] * 1000:.0f} Pa，需 > {fan['operating_kpa'] * 1000:.0f}",
@@ -188,16 +225,71 @@ def _fan_cell(fan):
                 "FanQMax", detail)
 
 
+def _safety_cells(inp, res):
+    """排气阀、压力系统故障、裂口容限（工作风列）与雨雪冰（升空→工作风列，停放→锚泊列）。"""
+    work, mooring = {}, {}
+    valve = res.get("valve")
+    if valve is not None and valve["ok"] is not None:
+        need, have = valve["q_req_m3_h"], valve["q_avail_m3_h"]
+        work["valve"] = Cell("ok" if valve["ok"] else "fail", f"可排 {have:.0f} m³/h，需 ≥ {need:.0f}",
+                             have / need - 1.0 if need > 0 else None, "ValveDiameter",
+                             [f"上升 {valve['q_ascent_m3_h']:.0f} + 日照升温 {valve['q_heating_m3_h']:.0f}，"
+                              f"或风机常开 {valve['q_fan_m3_h']:.0f} m³/h，取较大者"])
+    faults = res.get("faults")
+    if faults is not None and faults["climb_margin_m"] is not None:
+        work["fault"] = Cell("warn" if faults["warnings"] else "ok",
+                             f"停风机可降 {faults['descent_margin_m']:.0f} m / 阀卡死可升 {faults['climb_margin_m']:.0f} m",
+                             None, "OverPressure", list(faults["warnings"]))
+    tear = res.get("tear")
+    if tear is not None:
+        ok = tear["critical_mm"] >= inp.slit_limit_mm
+        work["tear"] = Cell("ok" if ok else "warn",
+                            f"临界 {tear['critical_mm']:.0f} mm，需 ≥ {inp.slit_limit_mm:g}", None, "YarnDensity",
+                            [f"母材安全系数 {tear['base_sf']:.1f}，裂口超过临界长度可能失稳扩展（未计纱线滑移，偏保守）"])
+    weather = res.get("weather")
+    if weather is not None:
+        for row in weather["aloft"]:
+            text = f"{row['kind']} {row['mass_kg']:.0f} kg，" + (
+                f"悬链角 {row['angle_deg']:.1f}°" if row["flyable"] else "拖地")
+            if "weather" not in work or not row["flyable"]:
+                work["weather"] = Cell("ok", text, None, "WeatherMode")
+        ground = weather["ground"]
+        if ground is not None:
+            mooring["weather"] = Cell("ok", f"{ground['kind']} {ground['mass_kg']:.0f} kg，积雪限 "
+                                            f"{ground['allowed_snow_cm']:.1f} cm", None, "SnowDepth")
+        elif weather["mode"] == "none":
+            work["weather"] = Cell("na", "仅限干燥天气", None, "WeatherMode")
+        for state, texts in (("fail", weather["failures"]), ("warn", weather["warnings"])):
+            for text in texts:
+                cells = mooring if ground is not None and "升空" not in text else work
+                cell = cells.setdefault("weather", Cell("ok", "未选择使用范围", None, "WeatherMode"))
+                cell.raise_to(state)
+                cell.detail.append(text)
+    return work, mooring
+
+
 def _ground_cells(res, cells):
     """阵风动态响应；填了拟用设备或供电需求时给出绞车、配重、供电缆的校核格。"""
     for case, response in (res.get("dynamics") or {}).items():
         if response is None:
             continue
         sf = res[case]["cable_sf"]
+        elastic = response["elastic"] or {}
+        text = f"放大 {response['factor']:.2f} 倍"
+        if elastic.get("touchdown"):
+            text = "阵风中压到地面"
+        elif case == "work" and elastic.get("slack"):
+            text = "阵风中缆绳松弛"
         cells[case]["gust"] = Cell(
-            "ok", f"放大 {response['factor']:.2f} 倍", None, "GustResponse",
+            "ok", text, None, "GustResponse",
             [f"摆动周期 {response['period_s']:.1f} s，阻尼比 {response['damping_ratio']:.2f}，"
-             f"最不利阵风持续 {response['worst_duration_s']:.0f} s，最大偏角 {response['max_angle_deg']:.0f}°（自竖直量起）"]
+             f"最大偏角 {response['max_angle_deg']:.0f}°（自竖直量起）；刚性缆放大 {response['rigid_factor']:.2f} 倍"]
+            + ([f"弹性缆放大 {response['elastic']['factor']:.2f} 倍，轴向周期 {response['elastic']['axial_period_s']:.1f} s"
+                + ("，过程中缆绳松弛再张紧" if response["elastic"]["slack"] else "")
+                + ("，阵风中会被压到地面" if response["elastic"]["touchdown"] else "")] if response["elastic"] else [])
+            + ([f"折减风速 {response['reduced_velocity']:.0f}：圆球大于约 5 时可能出现幅度接近一个直径的横向摆动，"
+                "平均阻力也会增大，本软件未计入，应留裕度或加稳定装置"]
+               if (response["reduced_velocity"] or 0.0) > 5.0 else [])
             + ([f"计入放大后缆绳安全系数 {sf / max(response['factor'], 1.0):.2f}"] if sf is not None else []))
     ground = res.get("ground")
     if ground is None:
@@ -255,7 +347,24 @@ def build_matrix(inp, res, tail=None):
     fan = res.get("ballonet_fan")
     if fan is not None and fan["fan_ok"] is not None:
         cells["work"]["fan"] = _fan_cell(fan)
+    work_safety, mooring_safety = _safety_cells(inp, res)
+    cells["work"].update(work_safety)
+    cells["mooring"].update(mooring_safety)
 
+    fatigue = res.get("fatigue")
+    if fatigue is not None:
+        years = fatigue["life_years"]
+        cells["work"]["fatigue"] = Cell(
+            "ok" if fatigue["ok"] else "warn",
+            ("> 100" if years > 100 else f"{years:.1f}") + f" 年，需 ≥ {fatigue['required_years']:g}", None, "ServiceYears",
+            ["按 API RP 2SK 六股钢丝绳张力疲劳曲线和场地风速分布累计；不含卷筒、导向轮处的弯曲疲劳"])
+    if tail is not None and tail.get("lateral"):
+        modes = tail["lateral"]
+        good = modes["damping_ratio"] >= MIN_LATERAL_DAMPING
+        cells["work"]["sway"] = Cell(
+            "ok" if good else "warn", f"最小阻尼比 {modes['damping_ratio']:.2f}" + ("" if modes["stable"] else "（发散）"),
+            None, "TetherPointPos", ["侧向摆动与航向耦合的线性化模型，未含滚转、俯仰和缆绳动态"
+                                     + ("" if modes["period_s"] is None else f"；该模态周期 {modes['period_s']:.1f} s")])
     if tail is not None:
         ratio = tail["moment_ratio"]
         cells["work"]["yaw"] = Cell("ok" if tail["level"] == "ok" else "warn", f"力矩比 {ratio:.2f}", ratio - 1.0,
@@ -267,7 +376,7 @@ def build_matrix(inp, res, tail=None):
         cells["work"][row].margin = None
         if row == "law":
             cells["work"][row].text = "需确认"
-            cells["work"][row].field_key = "EscapeValve" if "快速放气" in text else "TargetHeight"
+            cells["work"][row].field_key = "RapidDeflation" if "快速放气" in text else "TargetHeight"
         elif row == "trim":
             cells["work"][row].field_key = "AoA"
 

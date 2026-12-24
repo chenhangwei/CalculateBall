@@ -425,13 +425,48 @@ class CaseTests(unittest.TestCase):
         self.assertAlmostEqual(r["pull"]["load"], expected, places=12)
         self.assertAlmostEqual(r["pull"]["sf"], 5.0 / expected, places=12)
 
-    def test_grounded_cable_fails_working_with_deficit_and_only_warns_in_survival(self):
+    def test_grounded_cable_fails_in_both_working_and_survival(self):
         inp = sphere_inputs(fixed_mass=marginal_mass(1.5))   # 浮力不足以托起缆绳
         r = analyze(inp)
         self.assertFalse(r["work"]["mean"]["flyable"])
         self.assertTrue(any("拖地" in f or "超重" in f for f in r["work"]["failures"]))
         self.assertGreater(r["work"]["lift_deficit"], 0)
-        self.assertFalse(r["survival"]["failures"] and any("拖地" in f for f in r["survival"]["failures"]))
+        self.assertTrue(r["survival"]["failures"])
+
+    def test_excursion_limits_fail_only_when_exceeded(self):
+        base = analyze(sphere_inputs())
+        work, survival = base["work"], base["survival"]
+        angle, reach, height = work["mean"]["angle_deg"], survival["reach_m"], survival["height"]
+
+        def failures(**limits):
+            r = analyze(sphere_inputs(requirements=Requirements(**limits)), compute_max_wind=False)
+            return " ".join(r["work"]["failures"]), " ".join(r["survival"]["failures"])
+
+        self.assertIn("锚点夹角", failures(min_angle_deg=angle + 1.0)[0])
+        self.assertNotIn("锚点夹角", failures(min_angle_deg=angle - 1.0)[0])
+        self.assertIn("漂移半径", failures(max_drift_m=reach - 1.0)[1])
+        self.assertNotIn("漂移半径", " ".join(failures(max_drift_m=reach + 1.0)))
+        self.assertIn("最低高度", failures(survival_min_height_m=height + 1.0)[1])
+        self.assertNotIn("最低高度", failures(survival_min_height_m=height - 1.0)[1])
+
+    def test_pitch_limit_checks_calm_wind_as_well_as_work_wind(self):
+        def trim(q_kpa, net_lift_kn):
+            return 40.0, 0.0, (-8.0 if q_kpa < 0.01 else 1.0)
+
+        def work(limit):
+            return analyze(sphere_inputs(shape="airship", aero_at_q=trim,
+                                         requirements=Requirements(max_pitch_deg=limit)), compute_max_wind=False)["work"]
+
+        self.assertEqual(work(5.0)["pitch_wind"], "静风")
+        self.assertTrue(any("静风配平俯仰角 -8.0°" in text for text in work(5.0)["failures"]))
+        self.assertFalse(any("俯仰角" in text for text in work(9.0)["failures"]))
+
+    def test_survival_wind_that_presses_the_balloon_to_the_ground_fails(self):
+        profile = aw.WindProfile(aw.MODE_REF10, B, 100.0, speed=60.0)
+        r = analyze(sphere_inputs(fixed_mass=marginal_mass(120.0), survival_wind=profile), compute_max_wind=False)
+        self.assertTrue(r["work"]["mean"]["flyable"])
+        self.assertLessEqual(r["survival"]["height"], 1.0)
+        self.assertIn("浮空器被风压到地面", r["survival"]["failures"])
 
     def test_survival_keeps_work_cable_length_and_blows_balloon_down(self):
         r = analyze(sphere_inputs(fixed_mass=marginal_mass(120.0)))

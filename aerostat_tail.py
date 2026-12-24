@@ -43,8 +43,13 @@ AIRFOIL_OPTIONS = list(AIRFOIL_PROFILES.keys())
 FIN_LAYOUT_OPTIONS = ["十字型 (+)", "X 型 (×)", "倒 Y 型 (3片120°)"]
 FIN_STRUCTURE_OPTIONS = ["气囊式（充氦气）", "气囊式（充空气）", "框架式（骨架+蒙皮）", "理想抵消（不计入总重）"]
 FIN_TRIM_OPTIONS = ["设备前移配平（不加死重）", "前部配重（计入总重）"]
-INFLATABLE_BAFFLE_FACTOR = 1.25  # 气囊式尾翼内拉带/隔膜及充气口加强系数（+25%）
-FRAME_JOINT_FACTOR = 1.12        # 框架式尾翼管件接头/拉索角片系数（+12%）
+INFLATABLE_BAFFLE_FACTOR = 1.25          # 兼容保留（旧版简化系数）
+INFLATABLE_BAFFLE_SPACING_RATIO = 0.85   # 气囊尾翼内成型拉筋/纵隔膜间距与平均最大厚度之比 s / t_max
+INFLATABLE_BAFFLE_HOLE_RATIO = 0.30      # 内拉筋隔膜气体互通开孔率（30%）
+INFLATABLE_BAFFLE_SEAM_FACTOR = 1.15     # 内拉筋上下热合翻边/折边系数（+15%）
+INFLATABLE_BAFFLE_FILM_RATIO = 0.85      # 内拉筋/隔膜面密度与外蒙皮面密度之比（轻质同系涂覆布/热合拉带）
+INFLATABLE_REINFORCE_RATIO = 0.12        # 气囊尾翼外蒙皮热合缝位、根部连接耳片及充气阀补强（+12% 外蒙皮重）
+FRAME_JOINT_FACTOR = 1.12                # 框架式尾翼管件接头/拉索角片系数（+12%）
 
 
 def load_tail_tubes(db_path=None):
@@ -406,19 +411,36 @@ def tail_mass_and_trim(tail, a1, a2, film_unit_weight, structure_mode="气囊式
     d_nose = max(x_cb - 0.04 * length, 0.05 * length)
 
     skin_mass = wetted * max(film_unit_weight, 0.0)
+    baffle_area = 0.0
+    baffle_mass = 0.0
+    reinforce_mass = 0.0
     frame_mass = 0.0
     tube_length = 0.0
     helium_vol = 0.0
     helium_lift_kg = 0.0
     ideal_offset = structure_mode == "理想抵消（不计入总重）"
 
-    if structure_mode == "气囊式（充氦气）":
-        struct_mass = skin_mass * INFLATABLE_BAFFLE_FACTOR
-        helium_vol = tail["volume_geo"]
-        helium_lift_kg = helium_vol * max(unit_lift_kg_m3, 0.0)
-        included_mass = struct_mass
-    elif structure_mode == "气囊式（充空气）":
-        struct_mass = skin_mass * INFLATABLE_BAFFLE_FACTOR
+    if structure_mode in ("气囊式（充氦气）", "气囊式（充空气）"):
+        # 内部成型拉筋/纵隔膜：沿弦向按间距 s = k_s * t_max 布置，总净面积 ≈ V_tail / s，计开孔减重与热合翻边
+        t_ratio = max(float(tail.get("thickness_ratio", 0.15)), 0.0)
+        t_max = t_ratio * chord
+        rib_area = (
+            (tail["volume_geo"] / (INFLATABLE_BAFFLE_SPACING_RATIO * t_max))
+            * (1.0 - INFLATABLE_BAFFLE_HOLE_RATIO)
+            * INFLATABLE_BAFFLE_SEAM_FACTOR
+            if t_max > 1e-6 else 0.0
+        )
+        # 充氦尾翼为独立气密室，含根部气密底膜 + 翼尖封口；充空气尾翼一般仅翼尖封口
+        if structure_mode == "气囊式（充氦气）":
+            cap_area = fin_count * SECTION_AREA_COEFF * t_ratio * (rc * rc + tc * tc)
+            helium_vol = tail["volume_geo"]
+            helium_lift_kg = helium_vol * max(unit_lift_kg_m3, 0.0)
+        else:
+            cap_area = fin_count * SECTION_AREA_COEFF * t_ratio * (tc * tc)
+        baffle_area = rib_area + cap_area
+        baffle_mass = baffle_area * max(film_unit_weight, 0.0) * INFLATABLE_BAFFLE_FILM_RATIO
+        reinforce_mass = skin_mass * INFLATABLE_REINFORCE_RATIO
+        struct_mass = skin_mass + baffle_mass + reinforce_mass
         included_mass = struct_mass
     elif structure_mode == "框架式（骨架+蒙皮）":
         # 框架式尾翼不承压充氦，通常采用轻质热缩膜（如 0.05 kg/m²）而非主囊阻氦重膜
@@ -459,6 +481,9 @@ def tail_mass_and_trim(tail, a1, a2, film_unit_weight, structure_mode="气囊式
         "trim_mode": trim_mode,
         "wetted_area": wetted,
         "skin_mass": skin_mass,
+        "baffle_area": baffle_area,
+        "baffle_mass": baffle_mass,
+        "reinforce_mass": reinforce_mass,
         "frame_mass": frame_mass,
         "tube_length": tube_length,
         "struct_mass": struct_mass,

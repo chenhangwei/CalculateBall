@@ -176,12 +176,17 @@ class StepGuide(QLabel):
         if height > 0 and height != self.maximumHeight():
             self.setFixedHeight(height)
 
-    def set_content(self, title, text, actions, total, collapsed):
-        """actions 为本步骤（任务需求页为全部）待处理项，total 为全部待处理项数。"""
+    def set_content(self, title, text, actions, all_actions, collapsed):
+        """actions 为本步骤（任务需求页为全部）的清单项，all_actions 为全部清单项。
+
+        “注意”级只是提示，不影响总结论，与必须处理的项分开显示。
+        """
+        total = sum(1 for a in all_actions if a["state"] != "warn")
+        notes = len(all_actions) - total
         head = f"<b>{escape(title)}</b>"
         toggle = f"<a href='toggle'>{'展开提示' if collapsed else '收起提示'}</a>"
         if collapsed:
-            self.setText(f"{head} · 全部待处理 {total} 项　{toggle}")
+            self.setText(f"{head} · 必须处理 {total} 项，提示 {notes} 条　{toggle}")
             self._fit()
             return
         def link(action):
@@ -189,17 +194,22 @@ class StepGuide(QLabel):
             return f"<a href='go:{action['field_key']}'>{title}</a>" if action["field_key"] else title
 
         lines = [f"{head}　{toggle}", escape(text)]
-        if actions and title.endswith(("任务需求", "Mission")):
-            first = actions[0]
+        required = [a for a in actions if a["state"] != "warn"]
+        optional = [a for a in actions if a["state"] == "warn"]
+        if required and title.endswith(("任务需求", "Mission")):
+            first = required[0]
             hint = f"：{escape(first['steps'][0])}" if first["steps"] else ""
             lines.append(f"<b>下一步</b> {link(first)}{hint}")
-            lines.append(f"共 {total} 项待处理，完整清单在下方校核矩阵右侧。")
-        elif actions:
-            lines.append(f"<b>本步待处理：</b>{'、'.join(link(a) for a in actions)}")
-        elif total:
-            lines.append(f"本步没有待处理项；其他步骤还有 {total} 项。")
+            lines.append(f"共 {total} 项必须处理，完整清单在下方校核矩阵右侧。")
         else:
-            lines.append("<b>全部校核合格。</b>")
+            if required:
+                lines.append(f"<b>本步待处理：</b>{'、'.join(link(a) for a in required)}")
+            elif total:
+                lines.append(f"本步没有必须处理的项；其他步骤还有 {total} 项。")
+            else:
+                lines.append("<b>没有必须处理的项。</b>")
+            if optional:
+                lines.append(f"提示（不影响总结论，可按需处理）：{'、'.join(link(a) for a in optional)}")
         self.setText("<br>".join(lines))
         self._fit()
 

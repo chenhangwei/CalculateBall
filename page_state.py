@@ -131,21 +131,22 @@ def _remember_data_dir(path):
         QSettings("CalculateApp", "Paths").setValue("data_dir", folder)
 
 
-def save_page(ui, prefix, parent=None):
-    """弹出保存对话框并写文件；返回保存路径，取消或失败返回 None。"""
+def save_page(ui, prefix, parent=None, path=None, make_payload=None):
+    """写数据文件；未给 path 时弹出保存对话框。返回保存路径，取消或失败返回 None。"""
     import report_export
     parent = parent or _page(ui, prefix)
     if report_export.ensure_project_metadata(ui, parent, action="保存计算数据") is None:
         return None
-    last_dir = _last_data_dir()
-    initial = os.path.join(last_dir, default_filename(ui, prefix)) if last_dir else default_filename(ui, prefix)
-    path, _ = QFileDialog.getSaveFileName(parent, "保存计算数据", initial, FILE_FILTER)
+    if not path:
+        last_dir = _last_data_dir()
+        initial = os.path.join(last_dir, default_filename(ui, prefix)) if last_dir else default_filename(ui, prefix)
+        path, _ = QFileDialog.getSaveFileName(parent, "保存计算数据", initial, FILE_FILTER)
     if not path:
         return None
     if not os.path.splitext(path)[1]:
         path += ".txt"
     try:
-        datafile.write_file(path, build_payload(ui, prefix))
+        datafile.write_file(path, make_payload(prefix) if make_payload else build_payload(ui, prefix))
     except OSError as error:
         QMessageBox.critical(parent, "保存失败", f"无法写入文件：\n{path}\n\n{error}")
         return None
@@ -153,23 +154,20 @@ def save_page(ui, prefix, parent=None):
     return path
 
 
-def open_file(ui, parent=None):
-    """弹出打开对话框并回填；数据属于另一页时自动切换到该页。返回打开的路径，取消或失败返回 None。"""
-    parent = parent or ui.SpherePage
-    path, _ = QFileDialog.getOpenFileName(parent, "打开计算数据", _last_data_dir(), FILE_FILTER)
-    if not path:
-        return None
-    return load_path(ui, path, parent)
+def choose_file(parent):
+    return QFileDialog.getOpenFileName(parent, "打开计算数据", _last_data_dir(), FILE_FILTER)[0]
 
 
-def load_path(ui, path, parent=None):
+def load_path(ui, path, parent=None, remember=True):
+    """读取并回填；数据属于另一页时自动切换到该页。返回打开的路径，失败返回 None。"""
     parent = parent or ui.SpherePage
     try:
         payload = datafile.read_file(path)
     except (OSError, datafile.DataFileError) as error:
         QMessageBox.critical(parent, "打开失败", f"{os.path.basename(path)}\n\n{error}")
         return None
-    _remember_data_dir(path)
+    if remember:
+        _remember_data_dir(path)
     prefix = payload["kind"]
     if hasattr(ui, "DesignStudioPage"):
         if hasattr(ui, "tabWidget"):

@@ -141,7 +141,12 @@ class MatrixPanel(QWidget):
         if not self.actions:
             return ("<h4>✔ 全部校核合格</h4><p>接下来可以：点“加入对比”保存本方案，试算其他尺寸做比较，"
                     "最后导出报告。定型前请用实测或风洞数据复核阻力与稳定性。</p>")
-        html = [f"<h4>下一步清单（{len(self.actions)} 项，按优先级）</h4>"]
+        required = sum(1 for a in self.actions if a["state"] != "warn")
+        notes = len(self.actions) - required
+        if required:
+            html = [f"<h4>下一步清单（必须处理 {required} 项，提示 {notes} 条，按优先级）</h4>"]
+        else:
+            html = [f"<h4>✔ 没有必须处理的项</h4><p>下面 {notes} 条提示不影响总结论，看过后可按需处理。</p>"]
         for number, action in enumerate(self.actions, 1):
             link = f"&nbsp;&nbsp;<a href='go:{action['field_key']}'>去处理 →</a>" if action["field_key"] else ""
             steps = "".join(f"<li>{escape(s)}</li>" for s in action["steps"])

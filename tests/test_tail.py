@@ -306,6 +306,33 @@ class AeroTests(unittest.TestCase):
         )
         self.assertAlmostEqual(b_balanced_tail["m_max_knm"], b_zero_tail["m_max_knm"], places=9)
 
+    def test_inflatable_tail_includes_internal_baffle_and_reinforcement_mass(self):
+        thin = design(thickness_ratio=0.15)
+        thick = design(thickness_ratio=0.24)
+        a1, a2 = 10.5, 24.5
+        tm_he_thin = tail.tail_mass_and_trim(thin, a1, a2, 0.25, "气囊式（充氦气）")
+        tm_he_thick = tail.tail_mass_and_trim(thick, a1, a2, 0.25, "气囊式（充氦气）")
+        tm_air_thin = tail.tail_mass_and_trim(thin, a1, a2, 0.25, "气囊式（充空气）")
+        tm_frm = tail.tail_mass_and_trim(thin, a1, a2, 0.25, "框架式（骨架+蒙皮）")
+
+        self.assertGreater(tm_he_thin["baffle_area"], 0.0)
+        self.assertGreater(tm_he_thin["baffle_mass"], 0.0)
+        self.assertGreater(tm_he_thin["reinforce_mass"], 0.0)
+        self.assertAlmostEqual(
+            tm_he_thin["struct_mass"],
+            tm_he_thin["skin_mass"] + tm_he_thin["baffle_mass"] + tm_he_thin["reinforce_mass"],
+            places=9,
+        )
+        # 充氦尾翼含独立根部气密底膜，拉筋/隔膜重高于同尺寸充空气尾翼
+        self.assertGreater(tm_he_thin["baffle_mass"], tm_air_thin["baffle_mass"])
+        self.assertGreater(tm_he_thin["struct_mass"], tm_air_thin["struct_mass"])
+        # 更厚翼型的端面封口与外蒙皮更大，总结构重随之增加
+        self.assertGreater(tm_he_thick["baffle_area"], tm_he_thin["baffle_area"])
+        self.assertGreater(tm_he_thick["struct_mass"], tm_he_thin["struct_mass"])
+        # 框架式不含气囊内拉筋
+        self.assertEqual(tm_frm["baffle_mass"], 0.0)
+        self.assertEqual(tm_frm["reinforce_mass"], 0.0)
+
 
 class TotalsTests(unittest.TestCase):
     def test_area_ratio_is_the_total_of_all_fins(self):

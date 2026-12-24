@@ -17,8 +17,9 @@ from aerostat_wind import TERRAIN_OPTIONS, WIND_MODES
 from Airship import HULL_PROFILE_OPTIONS
 from diagrams import DiagramPanel
 from ui_tips import apply_tips
+from weather_loads import MODES as WEATHER_MODES
 
-INPUT_STYLE = "QLineEdit:enabled, QComboBox:enabled { background-color: rgb(83, 209, 255); }"
+INPUT_STYLE = "QLineEdit:enabled, QComboBox:enabled { background-color: rgb(83, 209, 255); color: #102030; }"
 ROW_STRETCH = (4, 6, 1)
 PAGE_DEFAULTS = {"Sphere": {"FittingDrag": "0.02"}, "AirShip": {"FittingDrag": "0.01"}}
 PAGE_LABELS = {
@@ -90,7 +91,43 @@ FIELDS = {
     "WeibullK": _f("in", "威布尔形状参数 k：", "", "2.0", "内陆常见 1.6～2.2；没有资料取 2（瑞利分布）"),
     "Availability": _f("out", "年可用天数（估算）：", "", tip="平均风速不超过“工作风速与最大允许风速较小值”的时间折合天数"),
     "StormHours": _f("out", "超限小时数（估算）：", "", tip="威布尔分布外推，对极端大风不可靠，不能代替重现期风速统计"),
-    "GustResponse": _f("out", "阵风动态响应：", "", tip="刚性缆单摆模型：摆动周期、阻尼比与动态拉力放大倍数（相对准静态峰值）"),
+    "GustResponse": _f("out", "阵风动态响应：", "", tip="摆动周期与动态拉力放大倍数（取刚性缆单摆与弹性缆两种模型较大者，相对准静态峰值）"),
+    # ---- 进阶动力学 ----
+    "CableElongation": _f("in", "缆绳断裂伸长率：", "%", "3.5",
+                          "决定缆绳刚度（EA = 破断力 ÷ 伸长率）。超高分子量聚乙烯、芳纶约 3.5，涤纶约 12，钢丝绳约 2；以厂家数据为准"),
+    "ServiceYears": _f("in", "主缆设计使用年限：", "年", "3", "疲劳计算寿命须不小于该值的 3 倍"),
+    "FatigueLife": _f("text", "主缆张力疲劳寿命：", "",
+                      tip="API RP 2SK 六股钢丝绳曲线，按场地风速分布累计；不含绞车卷筒与导向轮的弯曲疲劳，纤维缆的更换周期以厂家弯曲疲劳数据为准"),
+    "LateralModes": _f("text", "横摆—偏航动稳定：", "", tip="工作风下侧向摆动与航向耦合的最小阻尼比和周期；两自由度线性模型，未含滚转与俯仰"),
+    # ---- 实测对比 ----
+    "MeasWind": _f("in", "实测 10 m 平均风速：", "m/s", "", "平稳升空、处于目标高度时离地 10 m 处 10 分钟平均风速", "试飞数据"),
+    "MeasTension": _f("in", "实测锚点平均拉力：", "kgf", "", "同一时段地面端缆绳平均拉力（拉力计读数）", "试飞数据"),
+    "MeasAngle": _f("in", "实测锚点离地角：", "°", "", "同一时段缆绳在锚点处与水平面的夹角", "试飞数据"),
+    "MeasResult": _f("text", "对比结果：", "", tip="由实测拉力和角度反推浮空器处的阻力与向上合力，与模型比较；不会自动修改设计输入"),
+    # ---- 天气 ----
+    "Humidity": _f("in", "空气相对湿度：", "%", "70",
+                   "湿空气比干空气轻，会减小浮力（30 ℃、80% 时约减 1.3% 空气密度）；填 0 按干空气"),
+    "WeatherMode": _f("combo", "雨雪天气使用范围：", items=tuple(WEATHER_MODES), default="未选择",
+                      tip="仅地面停放：校核积雪、覆冰是否压过净浮力；\n升空与停放：另按淋雨、覆冰增重重算工作风升空"),
+    "RainFilm": _f("in", "附着水膜厚度：", "mm", "0.2", "上半表面平均水膜，工程假设值；与膜面憎水性有关，宜以淋雨称重实测修正"),
+    "SnowDepth": _f("in", "清雪前最大积雪：", "cm", "2", "停放时允许积到多厚再清雪；坡度大于 60° 处按不积雪"),
+    "SnowDensity": _f("in", "积雪密度：", "kg/m³", "150", "新雪约 100，湿雪、老雪 200～300；默认 150"),
+    "IceThickness": _f("in", "覆冰厚度：", "mm", "0", "上半表面和缆绳的均匀覆冰（密度 900 kg/m³）；不在结冰条件使用时填 0"),
+    "WeatherSummary": _f("out", "雨雪冰校核：", "", tip="停放时与最小净浮力比较；升空时按增重后的浮力重算工作风"),
+    "SnowAllowed": _f("out", "允许积雪厚度：", "cm", tip="积雪重量等于最小净浮力时的厚度，超过前必须清雪"),
+    # ---- 排气阀与压力系统故障 ----
+    "ValveDiameter": _f("in", "单个排气阀有效通径：", "mm", "", "填写后参与校核；留空只给所需通径", "留空=只给所需值"),
+    "ValveCount": _f("in", "排气阀数量：", "个", "1", "同时工作的副气囊排气阀数量，不含备用阀"),
+    "ValveRequired": _f("out", "排气阀能力：", "",
+                        tip="需求取较大者：上升膨胀 + 日照升温，或风机失控常开的送风量；按孔口流量系数 0.6、压差 = 运行超压估算"),
+    "FaultFanOff": _f("out", "风机停机可承受：", "", tip="风机停机后，超压降到工作阵风动压以前还能下降的高度或降温幅度（囊体容积不变）"),
+    "FaultValveStuck": _f("out", "排气阀卡死可承受：", "", tip="阀门全部打不开时，达到膜材破坏压力以前还能上升的高度或升温幅度"),
+    # ---- 裂口容限与安全装置 ----
+    "YarnDensity": _f("in", "织物纱线密度：", "根/cm", "10", "基布经纬密度较小者，查材料规格书；用于估算裂口容限"),
+    "SlitLimit": _f("in", "要求容许的裂口长度：", "mm", "25", "运行中可能未及时发现的破口长度（工程假设）"),
+    "TearSlit": _f("out", "临界裂口长度：", "mm", tip="裂口超过该长度时可能失稳扩展（Hedgepeth 断纱应力集中模型，未计纱线滑移，偏保守）"),
+    "RapidDeflation": _f("combo", "快速放气装置：", items=("未配备 / 未确认", "已配备"), default="未配备 / 未确认",
+                         tip="缆绳断开后能自动快速放气的装置，系留高度超过 50 m 时法规要求配备。与“防逃逸阀”分开确认"),
     # ---- 材料来源 ----
     "FilmSource": _f("in", "膜材出处：", "", "", "从材料库选择时自动填入（名称、来源、可信度）；手动改参数后自动清空", "手动输入时可备注"),
     "CableSource": _f("in", "缆绳出处：", "", "", "从缆绳库选择时自动填入；手动改参数后自动清空", "手动输入时可备注"),
@@ -131,7 +168,8 @@ FIELDS = {
     "FillRecommended": _f("out", "建议充盈度：", "", tip="到达目标高度（白天最热）时氦气刚好充满囊体的充盈度 = 1 ÷ 膨胀比"),
     "AuxAirCold": _f("out", "夜间副气囊最大空气量：", "m³", tip="滞空末期、夜间最冷时副气囊需容纳的空气（含氦气逸出让出的体积），不得超过副气囊容积"),
     "ClimbSpeed": _f("in", "升降速度：", "m/s", "1", "绞车收放速度，用于估算副气囊换气流量"),
-    "AuxFlow": _f("out", "换气流量：", "m³/min", tip="升降换气量 ÷ 升降时间；按全部换气量都在升降过程中完成计算，偏保守"),
+    "AuxFlow": _f("out", "平均换气流量（参考）：", "m³/h",
+                  tip="升降换气量 ÷ 升降时间，含昼夜温度变化，仅供参考；风机、排气阀选型以下方校核值为准"),
     "DragUsed": _f("out", "实际采用的风阻系数：", "", tip="计算采用的本体风阻系数（参考面积 = 迎风投影面积）"),
     "DragRange": _f("out", "合理范围：", "", tip="选型模型给出的不确定度范围"),
     "DragArea": _f("out", "本体阻力面积 CD·A：", "m²", tip="风阻系数 × 迎风投影面积；本体风阻 = 风压 × CD·A"),
@@ -304,12 +342,19 @@ FIELDS = {
     "CableBreakingForce": _f("in", "缆绳破断力（新缆）：", "kgf", "", "从缆绳库选择时自动填入", "从缆绳库选择或输入"),
     "RequiredSafetyFactor": _f("in", "缆绳要求安全系数：", "", "4",
                                "工作风下有效破断力与阵风峰值拉力之比的下限（默认 4，配合 0.8 折减等效新绳总安全系数 5.0，不重复折减）"),
-    "MinAngle": _f("in", "底部最小离地角：", "°", "0",
-                 "锚点处缆绳与地面夹角的下限。默认 0：只要求缆绳不拖地；小于 5° 时仅提示贴地风险"),
+    "MinAngle": _f("in", "底部最小离地角：", "°", "45",
+                 "工作风下锚点处缆绳与地面夹角的下限。默认 45，即缆绳偏角（从竖直方向量）≤ 45°，参照美国能源部 ARM 系留气球操作限值，"
+                 "非通用标准。填 0 = 只要求缆绳不拖地"),
+    "MaxDrift": _f("in", "允许漂移半径：", "m", "",
+                   "浮空器向下风方向占用范围（缆绳连接点水平漂移 + 囊体半长）的上限，按场地障碍物和空域确定；留空不限", "留空不限"),
+    "MaxPitch": _f("in", "载荷允许俯仰角 ±：", "°", "",
+                   "静风到工作风配平俯仰角的允许范围，按相机、雷达等载荷要求填写；留空不限", "留空不限"),
+    "SurvMinHeight": _f("in", "生存风最低高度：", "m", "",
+                        "大风下浮空器允许被压低到的最低高度；留空时只要求缆绳不拖地、不压到地面", "留空不限"),
     "AeroLift": _f("out", "气动升力（向上）：", "kgf", tip="工作风下由配平攻角产生的气动升力，已计入缆绳受力"),
     # ---- 结果：结论 ----
     "Conclusion": _f("text", "工作风结论：", tip="工作风 + 阵风下全部校核"),
-    "SurvConclusion": _f("text", "生存风结论：", tip="生存风 + 阵风下强度校核；拖地仅提示"),
+    "SurvConclusion": _f("text", "生存风结论：", tip="生存风 + 阵风下强度校核；缆绳拖地或浮空器压到地面判不合格"),
     "MaxWindSpeed": _f("out", "最大允许风速：", tip="满足工作风全部校核的最大风速，给出离地 10 m 与目标高度两个值"),
     # ---- 结果：工作风 ----
     "SpeedTarget": _f("out", "目标高度风速：", "m/s"),
@@ -361,6 +406,14 @@ FIELDS = {
     "SurvAngle": _f("out", "锚点悬链角：", "°"),
 }
 
+# 结果文字较长的输出项：用自动换行的结果框，窄面板下也能看全
+for _key in ("FanRecommend", "ValveRequired", "FaultFanOff", "FaultValveStuck", "WeatherSummary", "AnchorDeadweight",
+             "MooringAnchorOut", "ScrewAnchorCount", "DrumSize", "PowerElectric", "PowerMass", "GustResponse",
+             "Availability", "StormHours", "ThermalSummary", "PrechargeVolume", "BottleYield", "BottleCount",
+             "CuttingPlanSummary", "BallonetSpec", "NetBagCoverInfo", "BridleAsymLoad", "HydrostaticHead",
+             "FinTrimSummary", "FinRootTipChord", "StabilityStatus", "FinRe", "MoorTaut"):
+    FIELDS[_key]["kind"] = "text"
+
 # 现有字段的标签/单位覆盖（键 → {"label":…, "unit":…}）
 OVERRIDES = {
     "Diameter": {"placeholder": "按负载自动初选，可手填"},
@@ -401,16 +454,17 @@ _COMMON_COL_AUX = ["#副气囊容积与压力高度", "AuxiliaryAirbagRatio", "A
                    "#副气囊隔膜几何与重量", "AuxiliaryAirbagHeight", "AuxiliaryAirbagVolume", "AuxiliaryAirbagArea",
                    "AuxiliaryFilmUnitWeight", "AuxiliaryAirbagWeight", "BallonetSpec",
                    "#副气囊换气与鼓风机选型", "AuxAirTarget", "AuxAirCold", "AuxExchange", "ClimbSpeed", "AuxFlow",
-                   "FanRecommend", "FanQMax", "FanPMax"]
+                   "FanRecommend", "FanQMax", "FanPMax",
+                   "#排气阀与压力系统故障", "ValveRequired", "ValveDiameter", "ValveCount", "FaultFanOff", "FaultValveStuck"]
 _AIRSHIP_COL_AUX = list(_COMMON_COL_AUX)
 _AIRSHIP_COL_AUX.insert(_AIRSHIP_COL_AUX.index("#副气囊隔膜几何与重量") + 1, "BallonetLayout")
 
-_SPHERE_COL_PAYLOAD = ["#有效载荷与配重", "CustomerLoad", "OtherWeight",
+_SPHERE_COL_PAYLOAD = ["#有效载荷与配重", "CustomerLoad", "OtherWeight", "#安全装置", "RapidDeflation",
                        "#气球倒置西瓜网兜参数化设计", "NetBagGores", "NetBagMeshSide", "NetBagAxialKnots",
                        "NetBagRopeUnitWeight", "NetBagRopeDiameter", "NetBagCoverInfo",
                        "NetBagTotalLength", "NetBagTotalWeight",
                        "#机载设备清单", "^AccessoryCheckedWeight"] + EQUIPMENT_SPHERE
-_AIRSHIP_COL_PAYLOAD = ["#有效载荷与配重", "CustomerLoad", "OtherWeight",
+_AIRSHIP_COL_PAYLOAD = ["#有效载荷与配重", "CustomerLoad", "OtherWeight", "#安全装置", "RapidDeflation",
                         "#机载设备清单", "^AccessoryCheckedWeight"] + EQUIPMENT_AIRSHIP
 
 _SPHERE_COL_ROPES = ["#吊索与拉点汇总", "^RopeGroupCheckedWeight",
@@ -428,7 +482,9 @@ _SPHERE_COL_ROPES = ["#吊索与拉点汇总", "^RopeGroupCheckedWeight",
 _AIRSHIP_COL_ROPES = list(_SPHERE_COL_ROPES)
 _nose_pos = _AIRSHIP_COL_ROPES.index("TetherRope3Break") + 1
 _AIRSHIP_COL_ROPES[_nose_pos:_nose_pos] = ["#头锥系留与锚泊绳组", "NosePullPoint", "NosePullRating", "NoseRope", "NoseRopeBreak"]
-_COMMON_COL2 = ["#作业场地与气象环境", "Altitude", "GroundTemperature", "TempDiff", "FillTemperature", "Temperature",
+_COMMON_COL2 = ["#作业场地与气象环境", "Altitude", "GroundTemperature", "TempDiff", "Humidity", "FillTemperature", "Temperature",
+                "#雨雪冰增重", "WeatherMode", "RainFilm", "SnowDepth", "SnowDensity", "IceThickness", "WeatherSummary",
+                "SnowAllowed",
                 "#举升气体与热平衡", "GasType", "GasPurity", "GasTemperature", "AutoSuperheat",
                 "SolarIrradiance", "SurfaceAlbedo", "ThermalWind", "ThermalSummary", "PurityDecay",
                 "#首次预充氦气与40L气瓶", "BottlePressure", "FillLossPct", "PrechargeVolume", "BottleYield", "BottleCount",
@@ -438,20 +494,23 @@ _COMMON_COL2 = ["#作业场地与气象环境", "Altitude", "GroundTemperature",
                 "LiftStepLeak", "LiftStepPurity", "EndLift",
                 "#充盈度状态校核", "TargetFill", "FillEnd", "TargetFillEnd"]
 _COMMON_COL4 = ["#系留缆绳与VIV修正", "TargetHeight", "CableUnitWeight", "CableDiameter", "CableDragCoeff", "CableVivMode",
-                "CableBreakingForce", "CableStrengthFactor", "CableSource",
+                "CableBreakingForce", "CableStrengthFactor", "CableElongation", "CableSource",
                 "#设计风场与阵风廓线", "WindMode", "WindPressure", "SurvivalWind", "WindTable", "SurvivalWindTable",
                 "WindTerrain", "GustFactor", "FreeTurbulence", "UpperWindShear",
                 "#气动阻力模型", "DragCoefficient", "DragUsed", "DragRange", "DragArea", "DragVolumeCd", "FittingDrag", "SurfaceRoughness",
-                "#安全系数与超压准则", "RequiredSafetyFactor", "ReqFilmSF", "SurvivalSF", "MinAngle", "OverPressureK",
-                "OverPressure", "#吊索几何与载荷分配", "BridleAngle", "LoadNonUniformity", "BridleForeAngle", "BridleAftAngle",
-                "#地面锚泊工况", "MoorWind", "MoorHeight", "MoorRopeAngle"]
+                "#安全系数与超压准则", "RequiredSafetyFactor", "ReqFilmSF", "SurvivalSF", "OverPressureK",
+                "OverPressure", "#偏离判据（工作与生存）", "MinAngle", "MaxPitch", "MaxDrift", "SurvMinHeight",
+                "#吊索几何与载荷分配", "BridleAngle", "LoadNonUniformity", "BridleForeAngle", "BridleAftAngle",
+                "#地面锚泊工况", "MoorWind", "MoorHeight", "MoorRopeAngle",
+                "#实测对比（标定阻力与浮力）", "MeasWind", "MeasTension", "MeasAngle", "MeasResult"]
 _GROUND_COL = ["#地锚", "GroundFriction", "AnchorSlidingSF", "AnchorUpliftSF", "AnchorCapacity", "ChosenDeadweight",
                "AnchorDeadweight", "AnchorConcrete", "ScrewAnchorCount", "MooringAnchorOut",
                "#绞车", "WinchSF", "BrakeSF", "WinchEfficiency", "DrumRatio", "SpareLength", "ChosenWinchPull",
                "WinchPull", "WinchBrake", "WinchPower", "DrumSize",
                "#系留供电缆", "LoadPower", "SupplyVoltage", "MaxVoltDrop", "ConductorSection",
                "PowerSection", "PowerElectric", "PowerMass",
-               "#阵风动态与年可用天数", "GustResponse", "MeanWindSpeed", "WeibullK", "Availability", "StormHours"]
+               "#阵风动态与年可用天数", "GustResponse", "MeanWindSpeed", "WeibullK", "Availability", "StormHours",
+               "#主缆疲劳", "ServiceYears", "FatigueLife"]
 _RESULT_FORCE = ["#设计风场与动压", "SpeedTarget", "ActualWindPressure", "GustTarget",
                  "#水平阻力与气动升力", "HorizontalForce", "CableDrag", "TotalHorizontalForce",
                  "#系留缆绳拉力", "TetherTension", "AnchorTension", "PeakTension"]
@@ -486,12 +545,14 @@ PLANS = {
              ["#囊体几何外形", "Diameter", "RecommendedSize", "Ratio", "Height", "Volume", "Area", "WindwardArea",
               "#裁剪与缝制工艺", "RollWidth", "DivideNumber", "SewWidth", "SewArea", "GoreMaxWidth", "CuttingPlanSummary", "WarpStrain", "WeftStrain",
               "#主囊蒙皮材料", "FilmUnitWeight", "FilmWeight", "FilmStrength", "SeamEfficiency", "FilmSource",
+              "#膜材裂口容限", "YarnDensity", "SlitLimit", "TearSlit",
               "#附加风帆配置", ("obj", "layout_SailType"), ("obj", "widget_PocketSail"), ("obj", "widget_WingSail")]),
             ("groupBox_SphereMaterial", "② 环境与浮力", _COMMON_COL2),
             ("groupBox_SphereLoad", "③ 副气囊", _COMMON_COL_AUX),
             ("groupBox_SpherePayload", "④ 载荷与设备", _SPHERE_COL_PAYLOAD),
             ("groupBox_SphereRopes", "⑤ 拉点与绳组", _SPHERE_COL_ROPES),
-            ("groupBox_SphereCable", "⑥ 风场与系留", [k for k in _COMMON_COL4 if k != "SurfaceRoughness"]),
+            ("groupBox_SphereCable", "⑥ 风场与系留",
+             [k for k in _COMMON_COL4 if k not in ("SurfaceRoughness", "MaxPitch")]),
             ("groupBox_SphereGround", "⑦ 地面系统", _GROUND_COL),
         ],
     },
@@ -503,12 +564,13 @@ PLANS = {
              ["#艇身线型与几何", "HullProfile", "Length", "RecommendedSize", "DLRatio", "CenterRatio", "Diameter", "Volume", "SurfaceArea", "WindwardArea", "HullCpCb", "HullBendingCap",
               "#裁剪与缝制工艺", "RollWidth", "DivideNumber", "SewWidth", "SewArea", "GoreMaxWidth", "CuttingPlanSummary", "WarpStrain", "WeftStrain",
               "#主囊蒙皮材料", "FilmUnitWeight", "FilmWeight", "FilmStrength", "SeamEfficiency", "FilmSource",
+              "#膜材裂口容限", "YarnDensity", "SlitLimit", "TearSlit",
               "#尾翼选型与结构配平", "FinAreaRatioInput", "FinCount", "FinLayout", "FinPos", "FinAirfoil", "FinAspect", "FinThickness",
               "FinTaperRatio", "FinSweepAngle", "FinStructure", "FinTube", "FinSkinUnitWeight", "FinTrimMode", "FinBallastPos",
               "FinPlanform", "FinSpan", "FinChord", "FinRootTipChord",
               "FinSpanRatio", "FinAreaRatio", "FinVolumeGeo", ("obj", "widget_AirShipTail"),
               "FinTrimSummary", "TailDragUsed", "FinRe",
-              "#气动特性与静稳定性", "TetherPointPos", "ConfluenceDepth", "AoA", "CLAlpha", "InducedK", "CLAlphaUsed", "StabilityMargin", "StabilityStatus"]),
+              "#气动特性与静稳定性", "TetherPointPos", "ConfluenceDepth", "AoA", "CLAlpha", "InducedK", "CLAlphaUsed", "StabilityMargin", "StabilityStatus", "LateralModes"]),
             ("groupBox_AirShipMaterial", "③ 环境与浮力", _COMMON_COL2),
             ("groupBox_AirShipLoad", "④ 副气囊", _AIRSHIP_COL_AUX),
             ("groupBox_AirShipPayload", "⑤ 载荷与设备", _AIRSHIP_COL_PAYLOAD),
@@ -673,6 +735,20 @@ class ConclusionBox(QTextEdit):
             self._fitting = False
 
 
+class ResultBox(ConclusionBox):
+    """步骤页内的多行只读结果：半透明灰底，与其他只读项一致并适应深浅主题。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet("")
+
+    def setStyleSheet(self, text):
+        if "{" not in text:
+            text = ("QTextEdit { background: rgba(128, 128, 128, 45); border: 1px solid rgba(128, 128, 128, 70);"
+                    f" border-radius: 4px; {text} }}")
+        super().setStyleSheet(text)
+
+
 def _make_field(page, prefix, key, spec, recalc):
     """创建输入/输出/下拉字段，返回 (行布局, 控件)。"""
     row = QHBoxLayout()
@@ -811,7 +887,7 @@ def _make_field(page, prefix, key, spec, recalc):
         field.currentTextChanged.connect(recalc)
         setattr_ui(page, f"{prefix}{key}ComboBox", field)
     elif spec["kind"] == "text":
-        field = ConclusionBox(page)
+        field = (ConclusionBox if key.endswith("Conclusion") else ResultBox)(page)
         field.setObjectName(f"{prefix}{key}LineEdit")
         setattr_ui(page, f"{prefix}{key}LineEdit", field)
     else:

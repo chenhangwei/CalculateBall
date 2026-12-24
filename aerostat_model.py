@@ -4,9 +4,10 @@
 最不利组合：升力取白天最高气温（含日照过热）、风压取夜间最低气温（空气密度最大）。
 """
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
+from advanced_dynamics import FATIGUE_SAFETY, elastic_gust_response, fatigue_life, sphere_reduced_velocity
 from aerostat_physics import (
     KELVIN, actual_temperature, calculate_actual_air_pressure, calculate_air_pressure, calculate_altitude_loss,
     calculate_buoyant_lift, calculate_initial_helium_charge, calculate_pressure_height, calculate_temperature_effect,
@@ -16,8 +17,12 @@ from aerostat_physics import (
 from aerostat_wind import MODE_REF10, WindField, WindProfile, gradient_height
 from ground_system import evaluate as evaluate_ground
 from gust_dynamics import gust_response
+from hull_safety import exhaust_valve, pressure_faults, relative_pressure_gradient, slit_tolerance
+from weather_loads import ground_snow_check, hull_loads, iced_cable, vapour_density_deficit
 
 BOTTOM_ANGLE_WARNING_DEG = 5.0   # 底部悬链角低于此值仅提示，不判不合格
+BLOWDOWN_WARNING_RATIO = 0.10    # 生存风下高度降幅超过目标高度的该比例才提示（工程假设）
+CALM_PRESSURE_KPA = 0.0006       # 约 1 m/s 的动压，代表静风姿态
 MAX_SEARCH_SPEED = 70.0          # 最大允许风速搜索上限（目标高度处，m/s）
 FILM_N_PER_5CM_TO_KN_PER_M = 20.0 / 1000.0
 
@@ -31,6 +36,7 @@ class CableSpec:
     strength_factor: float = 0.8     # 接头效率 × 老化/蠕变折减
     viv_mode: str = "none"           # "none" | "bare_viv" (涡激振动放大 1.35×) | "faired" (导流罩减阻 0.55×)
     viv_factor: Optional[float] = None
+    break_elongation_pct: float = 3.5  # 断裂伸长率，用于轴向刚度 EA = 破断力 ÷ 伸长率
 
 
 VIV_MODE_FACTORS = {
@@ -54,8 +60,12 @@ class Requirements:
     cable_sf: float = 4.0
     film_sf: float = 4.0
     survival_sf: float = 2.5
-    min_angle_deg: float = 0.0       # 0 表示只要求缆绳不拖地
+    min_angle_deg: float = 0.0       # 工作风锚点最小离地角（缆绳偏角上限 = 90° − 该值）；0 表示只要求缆绳不拖地
     overpressure_k: float = 1.2      # 运行超压 ≥ k × 阵风动压
+    # 偏离判据，0 表示不限
+    max_drift_m: float = 0.0         # 下风向占用范围（连接点漂移 + 囊体半长）上限，工作风与生存风
+    max_pitch_deg: float = 0.0       # 载荷允许的俯仰角 ±，飞艇工作风
+    survival_min_height_m: float = 0.0   # 生存风下浮空器最低高度
 
 
 @dataclass
@@ -162,6 +172,13 @@ class DesignInputs:
     fan_q_max_m3_h: Optional[float] = None     # 单台鼓风机零压最大风量 Q_max（m³/h）
     fan_p_max_kpa: Optional[float] = None      # 单台鼓风机零流最大静压 P_max（kPa）
     fan_count: int = 1                         # 并联工作风机台数
+    valve_diameter_m: Optional[float] = None   # 单个排气阀有效通径；None = 只给所需值
+    valve_count: int = 1
+    # 天气与裂口
+    humidity_pct: float = 0.0                  # 空气相对湿度，0 = 按干空气
+    weather: Optional[object] = None           # weather_loads.WeatherInputs；None 时不计算
+    yarns_per_cm: float = 0.0                  # 织物纱线密度，0 = 不评估裂口容限
+    slit_limit_mm: float = 25.0                # 希望能容许的裂口长度
     # 首次预充氦气与 40L 高压气瓶配备参数
     pending_notes: Optional[list] = None       # 需人工确认的事项（如偏航稳定性），使总结论停留在“待完善”
     ground: Optional[object] = None            # ground_system.GroundInputs：地锚/绞车/供电与风资源，None 时不计算
@@ -262,7 +279,13 @@ def _gas_state(inp):
         )
     else:
         night_sc_loss_kg = 0.0
-    governing_effective = max(governing - night_sc_loss_kg, 0.0)
+    # 湿空气比干空气轻，排开的空气质量减小；最大升力工况仍按干空气（偏大，用于强度）
+    humidity_loss_kg = 0.0
+    if not hot_air and mix_gov > 0.0:
+        deficit = vapour_density_deficit(t_hot, inp.humidity_pct,
+                                         calculate_actual_air_pressure(z_abs, inp.altitude, inp.field_temp_c))
+        humidity_loss_kg = min(cell_gov["retained_mass"] / mix_gov * deficit, max(governing - night_sc_loss_kg, 0.0))
+    governing_effective = max(governing - night_sc_loss_kg - humidity_loss_kg, 0.0)
 
     # 毛浮力逐项分解（kg）：场地总浮升力 + 各项变化 = 设计毛浮力。氦气浮力只取决于氦气质量，高度、气温只通过排气与过冷影响它
     sh_ref = inp.superheat_k if hot_air else 0.0
@@ -290,6 +313,8 @@ def _gas_state(inp):
         lift_steps += [("leak", "氦气逸出", lift_leak - lift_start), ("purity", "纯度衰减", lift_end - lift_leak)]
     if night_sc_loss_kg > 1e-6:
         lift_steps.append(("supercool", "夜间辐射过冷", -night_sc_loss_kg))
+    if humidity_loss_kg > 1e-6:
+        lift_steps.append(("humidity", "空气湿度", -humidity_loss_kg))
 
     # 副气囊容积严格取用户输入的比例；滞空末期、夜间最冷时需容纳（主囊+尾翼）氦气收缩、排氦与逸出让出的体积
     r_cap = _clamp(r_fill, 0.0, 0.95) if volume > 0 else 0.0
@@ -374,6 +399,7 @@ def _gas_state(inp):
         "lift_end_kg": lift_end,
         "night_supercool_k": night_sc,
         "night_supercool_lift_loss_kg": night_sc_loss_kg,
+        "humidity_lift_loss_kg": humidity_loss_kg,
         "hull_lift_governing_kg": hull_lift_kg,
         "tail_lift_kg": tail_lift_kg,
         "lift_governing_kg": governing_effective,
@@ -557,7 +583,10 @@ def fore_aft_bridle_loads(total_tension_kn, tether_angle_deg, fore_angle_deg, af
 
 def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, compute_deficit=True,
                    auto_overpressure_kpa=None, fixed_length=None, tail_lift_kn=0.0, max_extra_kn=0.0):
-    """单一风工况评估。wind：WindField；working 决定判据（工作：拖地即不合格；生存：拖地仅提示）。
+    """单一风工况评估。wind：WindField；working 决定判据。
+
+    工作风按偏离量判：离地角、漂移范围、俯仰角；生存风按后果判：拖地或被压到地面即不合格，
+    另可限制漂移范围和最低高度。强度在两个工况都校核。
 
     fixed_length 给定时（生存风）：缆绳长度不变，浮空器被风压低到缆长刚好够到的高度，
     此后的风压、阵风、拉力都按该平衡高度计算；缆长够用时仍取目标高度。
@@ -630,30 +659,53 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
         failures.append(f"俯仰无法稳定配平：尾翼失速角内没有稳定平衡点（按 {trim_aoa_t:+.0f}° 估算载荷），"
                         "需调整系留拉点位置或增大尾翼")
     deficit = None
-    if not mean["flyable"]:
+    if not working and blown_down and h <= 1.0:
+        failures.append("浮空器被风压到地面")
+    elif not mean["flyable"]:
         deficit = lift_deficit() if compute_deficit else None
         hint = f"，需增加净浮力约 {kn_to_kg(deficit):.0f} kgf" if deficit is not None else ""
         overweight = static_net_kn + l_area_t * q_t <= 0
         text = ("超重：净浮力为负" if overweight else "缆绳底部拖地：浮力不足以将缆绳悬空至目标高度") + hint
-        (failures if working else warnings).append(text)
+        failures.append(text)
     else:
         angle = mean["angle_deg"]
         if working and req.min_angle_deg > 0 and angle < req.min_angle_deg:
-            failures.append(f"锚点夹角 {angle:.1f}° 小于要求的 {req.min_angle_deg:g}°")
+            failures.append(f"锚点夹角 {angle:.1f}° 小于要求的 {req.min_angle_deg:g}°（缆绳偏角 {90.0 - angle:.1f}°）")
         elif angle < BOTTOM_ANGLE_WARNING_DEG:
             warnings.append(f"缆绳底部悬链角仅 {angle:.1f}°，近乎贴地，阵风或浮力波动时有拖地风险")
         if not peak["flyable"]:
-            (failures if working else warnings).append("阵风下缆绳底部拖地")
-        if blown_down:
+            failures.append("阵风下缆绳底部拖地")
+        if blown_down and h < inp.target_height * (1.0 - BLOWDOWN_WARNING_RATIO):
             warnings.append(f"缆长固定为 {fixed_length:.0f} m，浮空器被压低到 {h:.0f} m（目标 {inp.target_height:.0f} m），"
                             f"向下风漂移 {mean['drift']:.0f} m")
+
+    reach = None
+    if mean["flyable"]:
+        half_extent = inp.hull_length / 2.0 if inp.shape == "airship" and inp.hull_length > 0 else inp.max_radius
+        reach = mean["drift"] + half_extent
+        if req.max_drift_m > 0 and reach > req.max_drift_m:
+            failures.append(f"下风向占用范围 {reach:.0f} m 超过允许漂移半径 {req.max_drift_m:g} m")
+    if not working and req.survival_min_height_m > 0 and h < req.survival_min_height_m:
+        failures.append(f"生存风下浮空器高度 {h:.1f} m 低于要求的最低高度 {req.survival_min_height_m:g} m")
+    # 载荷俯仰角在整个使用风速范围内都要满足：配平角随风速单调变化，查静风与工作风两端
+    pitch, pitch_wind = None, None
+    if working and inp.shape == "airship" and req.max_pitch_deg > 0 and trim_aoa_t is not None:
+        pitch, pitch_wind = trim_aoa_t, "工作风"
+        calm = aero_areas(min(CALM_PRESSURE_KPA, q_t))[2]
+        if abs(calm) > abs(pitch):
+            pitch, pitch_wind = calm, "静风"
+        if abs(pitch) > req.max_pitch_deg:
+            failures.append(f"{pitch_wind}配平俯仰角 {pitch:+.1f}° 超过载荷允许的 ±{req.max_pitch_deg:g}°")
 
     if working and trimmed is not None and trim_aoa_t is not None and trim_aoa_t < -2.0:
         warnings.append(f"配平攻角为 {trim_aoa_t:.1f}°（低头），气动力向下压，建议后移系留拉点")
 
     top_peak = strong["tension"]
     anchor_peak = strong["anchor_tension"]
-    peak_tension = max(top_peak, anchor_peak)
+    # 气动升力向下时（低头配平）阵风反而减小拉力，此时静风下的最大净浮力控制
+    calm_tension = max(static_net_kn + max_extra_kn, 0.0)
+    rope_force = max(top_peak, calm_tension)
+    peak_tension = max(top_peak, anchor_peak, calm_tension)
     # 缆绳地面端载荷 (水平, 竖直向上)，供地锚与绞车选型；拖地无法求解时按顶端拉力全部作水平力
     if strong["flyable"]:
         phi = math.radians(strong["angle_deg"])
@@ -747,7 +799,7 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
     if inp.pull_points > 0:
         stages.append(RopeStage("PullPoint", inp.pull_point_label, inp.pull_points, inp.pull_point_rating_kn, True))
     rope_rows, rope_failures = staged_rope_loads(
-        top_peak, stages, inp.bridle_half_angle_deg, inp.load_nonuniformity, inp.rope_strength_factor,
+        rope_force, stages, inp.bridle_half_angle_deg, inp.load_nonuniformity, inp.rope_strength_factor,
         req_sf, req_sf_film(req, working))
     failures += rope_failures
     pull_rows = [r for r in rope_rows if r["is_pull"]]
@@ -769,6 +821,9 @@ def _evaluate_case(inp, static_net_kn, wind, req_sf, working, segments=400, comp
         "peak": peak,
         "height": h,
         "blown_down": blown_down,
+        "reach_m": reach,
+        "pitch_deg": pitch,
+        "pitch_wind": pitch_wind,
         "trim_aoa_deg": trim_aoa_t,
         "body_drag": d_area_t * q_t,
         "aero_lift": l_area_t * q_t,
@@ -1033,22 +1088,16 @@ def evaluate_ballonet_fan(volume_m3, altitude_m, target_height_m, operating_over
 
     下降时大气压随高度降低而升高，囊内升力气体被压缩，需要副气囊鼓风机以速率：
         Q_req_descent = V · (1/p · |dp/dz|) · v_d
-    向副气囊补气以维持运行内压 p_op 不失压；同时校核正午过云骤冷引发的热收缩补气需求 Q_req_cooling。
+    向副气囊补气以维持运行内压 p_op 不失压。天气转坏时常常边过云边回收，故与过云骤冷补气 Q_req_cooling 相加。
     离心风机抛物线 P-Q 特性：Q_avail(p_op) = n · Q_max · √(max(0, 1 - p_op / P_max))。
     """
     vol = max(float(volume_m3), 0.0)
-    z_top = max(float(altitude_m) + float(target_height_m), 0.0)
-    dz = 10.0
-    p_lo = calculate_air_pressure(max(z_top - dz, 0.0))
-    p_hi = calculate_air_pressure(z_top + dz)
-    p_mid = max(calculate_air_pressure(z_top), 1e-6)
-    rel_dp_dz = max((p_lo - p_hi) / ((2.0 * dz if z_top >= dz else z_top + dz) * p_mid), 0.0)
+    rel_dp_dz = max(relative_pressure_gradient(altitude_m), relative_pressure_gradient(altitude_m + target_height_m))
 
     v_d = max(float(descent_speed_m_s), 0.0)
     q_req_descent_m3_h = vol * rel_dp_dz * v_d * 3600.0
     q_req_cooling_m3_h = max(float(cloud_cooling_q_m3_h or 0.0), 0.0)
-    q_req_m3_h = max(q_req_descent_m3_h, q_req_cooling_m3_h)
-    q_req_combined_m3_h = q_req_descent_m3_h + q_req_cooling_m3_h
+    q_req_m3_h = q_req_descent_m3_h + q_req_cooling_m3_h
     p_op = max(float(operating_overpressure_kpa or 0.0), 0.0)
     n_fan = max(int(fan_count or 1), 1)
 
@@ -1061,7 +1110,6 @@ def evaluate_ballonet_fan(volume_m3, altitude_m, target_height_m, operating_over
             "q_req_m3_h": q_req_m3_h,
             "q_req_descent_m3_h": q_req_descent_m3_h,
             "q_req_cooling_m3_h": q_req_cooling_m3_h,
-            "q_req_combined_m3_h": q_req_combined_m3_h,
             "q_avail_m3_h": None,
             "operating_kpa": p_op,
             "p_max_kpa": None,
@@ -1080,13 +1128,12 @@ def evaluate_ballonet_fan(volume_m3, altitude_m, target_height_m, operating_over
         q_avail_m3_h = n_fan * q_max * math.sqrt(1.0 - p_op / p_max)
 
     denom = vol * rel_dp_dz * 3600.0
-    max_safe_v = (q_avail_m3_h / denom) if denom > 1e-12 else math.inf
+    max_safe_v = (max(q_avail_m3_h - q_req_cooling_m3_h, 0.0) / denom) if denom > 1e-12 else math.inf
     fan_ok = (p_max > p_op) and (q_avail_m3_h + 1e-9 >= q_req_m3_h)
     return {
         "q_req_m3_h": q_req_m3_h,
         "q_req_descent_m3_h": q_req_descent_m3_h,
         "q_req_cooling_m3_h": q_req_cooling_m3_h,
-        "q_req_combined_m3_h": q_req_combined_m3_h,
         "q_avail_m3_h": q_avail_m3_h,
         "operating_kpa": p_op,
         "p_max_kpa": p_max,
@@ -1158,6 +1205,61 @@ def fan_failure(fan):
     return f"副气囊风机风量不足：超压下出风 {fan['q_avail_m3_h']:.0f} m³/h，需要 {fan['q_req_m3_h']:.0f} m³/h"
 
 
+def valve_failure(valve):
+    """排气阀能力不足时的说明；未填阀径或满足要求时返回 None。"""
+    if not valve or valve["ok"] is not False:
+        return None
+    return (f"副气囊排气阀能力不足：可排 {valve['q_avail_m3_h']:.0f} m³/h，需要 {valve['q_req_m3_h']:.0f} m³/h"
+            f"（每个有效通径 ≥ {valve['required_diameter_m'] * 1000:.0f} mm）")
+
+
+def system_failures(res):
+    """与风工况无关的不合格项：风机、排气阀、雨雪冰、地面系统。"""
+    texts = [fan_failure(res.get("ballonet_fan")), valve_failure(res.get("valve"))]
+    return ([text for text in texts if text] + list((res.get("weather") or {}).get("failures", []))
+            + list((res.get("ground") or {}).get("failures", [])))
+
+
+def evaluate_weather(inp, static_net_kg, max_extra_kn, work_field, work):
+    """雨雪冰增重：停放时与最小净浮力比较；升空时按增重后的净浮力重算工作风。"""
+    weather = inp.weather
+    if weather is None:
+        return None
+    result = {"mode": weather.mode, "ground": None, "aloft": [], "failures": [], "warnings": []}
+    if weather.mode == "unset":
+        result["warnings"].append("雨雪冰：未选择使用范围，当前结论只适用于干燥天气")
+    if weather.mode not in ("ground", "aloft"):
+        return result
+    operating = work["film"]["operating_kpa"]
+    ground = ground_snow_check(weather, inp.shape, inp.surface_area, static_net_kg, operating)
+    result["ground"] = ground
+    result["failures"] += ground["failures"]
+    result["warnings"] += ground["warnings"]
+    if weather.mode != "aloft":
+        return result
+    req = inp.requirements.cable_sf
+    loads = hull_loads(weather, inp.shape, inp.surface_area)
+    for name, mass, cable in (("淋雨", loads["rain"], inp.cable), ("覆冰", loads["ice"], iced_cable(inp.cable, weather.ice_mm))):
+        if mass <= 0:
+            continue
+        case = _evaluate_case(replace(inp, cable=cable), kg_to_kn(static_net_kg - mass), work_field, req, True, 200,
+                              max_extra_kn=max_extra_kn)
+        row = {"kind": name, "mass_kg": mass, "flyable": case["mean"]["flyable"] and case["peak"]["flyable"],
+               "angle_deg": case["mean"]["angle_deg"] if case["mean"]["flyable"] else None,
+               "cable_sf": case["cable_sf"], "lift_deficit_kg": None}
+        result["aloft"].append(row)
+        if not row["flyable"]:
+            deficit = case["lift_deficit"]
+            row["lift_deficit_kg"] = None if deficit is None else kn_to_kg(deficit)
+            if work["mean"]["flyable"] and work["peak"]["flyable"]:
+                hint = f"，需增加净浮力约 {row['lift_deficit_kg']:.0f} kgf" if row["lift_deficit_kg"] else ""
+                result["failures"].append(f"雨雪冰：升空{name}增重 {mass:.0f} kg 后缆绳拖地{hint}")
+        elif case["cable_sf"] is not None and case["cable_sf"] < req and not (
+                work["cable_sf"] is not None and work["cable_sf"] < req):
+            result["failures"].append(f"雨雪冰：升空{name}后主缆安全系数降至 {case['cable_sf']:.2f}，小于要求 {req:g}")
+    return result
+
+
 def overall_status(res):
     """全部工况的总结论：state 为 "fail"（有不合格）/ "pending"（有未校核或待确认项）/ "ok"。"""
     work, survival, moor = res["work"], res["survival"], res.get("mooring")
@@ -1168,13 +1270,8 @@ def overall_status(res):
         failures += [text if text.startswith("锚泊工况") else f"锚泊工况：{text}" for text in moor["failures"]]
         unchecked += unchecked_in_mooring(moor)
     unchecked += res.get("pending_notes") or []
-    fan_text = fan_failure(res.get("ballonet_fan"))
-    if fan_text:
-        failures.append(fan_text)
-    ground = res.get("ground")
-    if ground is not None:
-        failures += ground["failures"]
-        unchecked += ground["pending"]
+    failures += system_failures(res)
+    unchecked += (res.get("ground") or {}).get("pending", [])
     max_wind = res.get("max_wind")
     if not failures and max_wind is not None and max_wind["scale"] <= 0:
         failures.append("静风下即不满足校核")
@@ -1208,10 +1305,41 @@ def dynamic_gust(inp, gas, mass_total_kg, static_net_kn, case):
     cda = (case["body_drag"] + 0.5 * mean["cable_drag_h"]) * 1000.0 / q
     cla = case["aero_lift"] * 1000.0 / q
     lift = (static_net_kn - 0.5 * mean["cable_weight"]) * 1000.0
-    result = gust_response(mass, case["height"], lift, cda, cla, rho, speed, case["wind"]["gust_target"])
-    if result is not None:
-        result["mass_kg"] = mass
+    chord = math.hypot(mean["drift"], case["height"])   # 摆长取锚点到浮空器的弦长
+    gust = case["wind"]["gust_target"]
+    result = gust_response(mass, chord, lift, cda, cla, rho, speed, gust)
+    if result is None:
+        return None
+    result.update(mass_kg=mass, chord_m=chord, rigid_factor=result["factor"], elastic=None, reduced_velocity=None)
+    if inp.cable.breaking_force_kn > 0 and inp.cable.break_elongation_pct > 0:
+        stiffness = inp.cable.breaking_force_kn * 1000.0 / (inp.cable.break_elongation_pct / 100.0)
+        result["elastic"] = elastic_gust_response(mass, chord, lift, cda, cla, rho, speed, gust, stiffness)
+        if result["elastic"] is not None:
+            result["factor"] = max(result["factor"], result["elastic"]["factor"])
+    if inp.shape == "sphere":
+        result["reduced_velocity"] = sphere_reduced_velocity(speed, result["period_s"], 2.0 * inp.max_radius)
     return result
+
+
+def cable_fatigue(inp, static_net_kn, max_extra_kn, work_field, period_s, limit_v10):
+    """主缆张力疲劳寿命（年）：按场地年平均风速的威布尔分布，对可升空风速分档累计。缺风资料或破断力时返回 None。"""
+    params = inp.ground
+    reference = work_field.profile.speed(10.0)
+    if (params is None or not params.mean_wind_10 or not params.weibull_k or params.weibull_k <= 0
+            or inp.cable.breaking_force_kn <= 0 or limit_v10 <= 0 or reference <= 0 or not period_s):
+        return None
+    bins, count = [], 8
+    for i in range(count):
+        low, high = limit_v10 * i / count, limit_v10 * (i + 1) / count
+        case = _evaluate_case(inp, static_net_kn, work_field.scaled(0.5 * (low + high) / reference), 1.0, True, 60, False,
+                              max_extra_kn=max_extra_kn)
+        if case["mean"]["flyable"]:
+            bins.append((low, high, max(case["mean"]["tension"], case["mean"]["anchor_tension"]),
+                         max(case["peak"]["tension"], case["peak"]["anchor_tension"]), period_s))
+    scale = params.mean_wind_10 / math.gamma(1.0 + 1.0 / params.weibull_k)
+    years = fatigue_life(bins, inp.cable.breaking_force_kn * inp.cable.strength_factor, scale, params.weibull_k)
+    required = FATIGUE_SAFETY * max(params.service_years, 0.0)
+    return {"life_years": years, "required_years": required, "ok": years >= required}
 
 
 def height_regulation_notes(target_height_m, diameter_m, volume_m3, has_rapid_deflation):
@@ -1222,7 +1350,7 @@ def height_regulation_notes(target_height_m, diameter_m, volume_m3, has_rapid_de
     if target_height_m > 150.0:
         notes.append(f"目标高度 {target_height_m:g} m 超过法规限高 150 m（仅低于水平 50 m 内建筑物顶部时除外），需核实空域许可")
     if target_height_m > 50.0 and not has_rapid_deflation:
-        notes.append("目标高度超过 50 m 须加装快速放气装置和识别标志：请在设备清单勾选“防逃逸阀”或确认已另行配备")
+        notes.append("目标高度超过 50 m 须加装快速放气装置和识别标志：请在“载荷·设备”步骤的“快速放气装置”中确认已配备")
     return notes
 
 
@@ -1276,6 +1404,16 @@ def analyze(inp, compute_max_wind=True, compute_deficit=True):
         cloud_cooling_q_m3_h=(thermal["cloud_cooling_q_m3_h"] if thermal is not None else 0.0),
     )
 
+    cooling_q = thermal["cloud_cooling_q_m3_h"] if thermal is not None else 0.0
+    valve = exhaust_valve(
+        inp.volume + max(float(inp.extra_gas_volume_m3 or 0.0), 0.0), inp.altitude, inp.target_height,
+        work["film"]["operating_kpa"], inp.climb_speed, cooling_q, ballonet_fan["q_avail_m3_h"],
+        inp.valve_diameter_m, inp.valve_count)
+    gust_q = work["wind"]["pressure_target_kpa"] * work["wind"]["gust_target"]
+    faults = pressure_faults(inp.altitude, inp.field_temp_c, inp.target_height, work["film"], gust_q,
+                             inp.fan_p_max_kpa, req.survival_sf)
+    tear = slit_tolerance(work["film"]["top_sf"], inp.seam_efficiency, inp.yarns_per_cm)
+
     t_fill_eff = inp.field_temp_c if inp.fill_temp_c is None else inp.fill_temp_c
     helium_charge = calculate_initial_helium_charge(
         main_fill_volume_m3=gas["initial_gas_volume"],
@@ -1311,16 +1449,28 @@ def analyze(inp, compute_max_wind=True, compute_deficit=True):
         for key, case, required in (("work", work, req.cable_sf), ("survival", survival, req.survival_sf)):
             response = dynamic_gust(inp, gas, mass_total, static_net_kn, case)
             dynamics[key] = response
-            if response is None or case["cable_sf"] is None:
+            if response is None:
+                continue
+            elastic = response["elastic"] or {}
+            if elastic.get("touchdown"):
+                case["failures"].append("阵风中浮空器被压到地面（弹性缆模型）")
+            elif key == "work" and elastic.get("slack"):
+                case["failures"].append("阵风中缆绳松弛后再张紧（弹性缆模型）")
+            case["ok"] = not case["failures"]
+            if case["cable_sf"] is None:
                 continue
             reduced = case["cable_sf"] / max(response["factor"], 1.0)
             if case["cable_sf"] >= required > reduced:
                 case["warnings"].append(f"阵风动态放大 {response['factor']:.2f} 倍，计入后缆绳安全系数 {reduced:.2f} "
-                                        f"低于要求 {required:g}（简化单摆模型）")
+                                        f"低于要求 {required:g}（简化动力学模型）")
     result = {
         "gas": gas,
         "thermal": thermal,
         "ballonet_fan": ballonet_fan,
+        "valve": valve,
+        "faults": faults,
+        "tear": tear,
+        "weather": evaluate_weather(inp, static_net_kg, max_extra_kn, work_field, work),
         "helium_charge": helium_charge,
         "mass_total_kg": mass_total,
         "static_net_kg": static_net_kg,
@@ -1336,6 +1486,11 @@ def analyze(inp, compute_max_wind=True, compute_deficit=True):
     result["calm_vertical_kn"] = (static_net_kn + max_extra_kn
                                   - kg_to_kn(inp.cable.unit_weight_kg_m) * max(inp.target_height, 0.0))
     result["dynamics"] = dynamics
+    limit = work["wind"]["speed_10"]
+    if max_wind is not None:
+        limit = min(limit, max_wind["speed_10"] if max_wind["scale"] > 0 else 0.0)
+    result["fatigue"] = cable_fatigue(inp, static_net_kn, max_extra_kn, work_field,
+                                      ((dynamics or {}).get("work") or {}).get("period_s"), limit)
     result["ground"] = None
     if inp.ground is not None:
         result["ground"] = evaluate_ground(inp.ground, result, inp.cable.diameter_m, inp.cable.unit_weight_kg_m,

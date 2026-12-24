@@ -155,7 +155,7 @@ def analyze_design(prefix, inp, res, geometry):
     if fan is not None and fan.get("fan_ok") is False:
         max_v = fan.get("max_safe_descent_m_s") or 0.0
         insights.append(("critical", f"副气囊风机补气不足（最大安全下降速度仅 {max_v:.2f} m/s）",
-                         f"当前下降速度 {inp.climb_speed:g} m/s 需补气 {fan['q_req_m3_h']:.0f} m³/h，建议选配 Q_max≥{fan['recommended_q_max_m3_h']:.0f} m³/h、P_max≥{fan['recommended_p_max_kpa']*1000:.0f} Pa 的鼓风机。",
+                         f"下降速度 {inp.climb_speed:g} m/s 并遇过云骤冷时需补气 {fan['q_req_m3_h']:.0f} m³/h，建议选配 Q_max≥{fan['recommended_q_max_m3_h']:.0f} m³/h、P_max≥{fan['recommended_p_max_kpa']*1000:.0f} Pa 的鼓风机。",
                          "open_sizing_dialog", "校核风机与下降速度"))
 
     if prefix == "AirShip":

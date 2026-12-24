@@ -46,6 +46,8 @@ def pendulum_response(mass, length, lift, cda, cla, rho, mean_speed, gust_speed,
         theta += step * (k1t + 2 * k2t + 2 * k3t + k4t) / 6.0
         omega += step * (k1o + 2 * k2o + 2 * k3o + k4o) / 6.0
         t += step
+        if abs(theta) >= 0.5 * math.pi:
+            return max_tension, 0.5 * math.pi   # 被压到地面，之后的张力没有意义
         drag, vertical = forces(speed_at(t), theta, omega)
         tension = vertical * math.cos(theta) + drag * math.sin(theta) + mass * length * omega * omega
         max_tension = max(max_tension, tension)
@@ -66,6 +68,7 @@ def gust_response(mass, length, lift, cda, cla, rho, mean_speed, gust_factor):
     q_mean = 0.5 * rho * mean_speed ** 2
     drag, vertical = q_mean * cda, lift + q_mean * cla
     tension = math.hypot(drag, vertical)
+    static_peak = max(static_peak, tension)
     period = 2.0 * math.pi * math.sqrt(mass * length / tension)
     damping = rho * cda * mean_speed * math.cos(math.atan2(drag, vertical)) / (2.0 * mass * 2.0 * math.pi / period)
     worst = None

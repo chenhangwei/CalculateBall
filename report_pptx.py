@@ -1525,7 +1525,7 @@ class PptReport:
             [
                 f"绿色区为氦气主气囊，下方蓝色弧形区为副气囊空气；动图依次循环展示场地充装、高空最热/最冷与滞空末期状态。",
                 f"升温/上升时主气囊膨胀压缩副气囊并触发超压排气（橙箭头），降温/下降时风机向副气囊补气（蓝箭头）以维持囊体保形超压。",
-                f"副气囊额定容积 {self.gas['aux_volume']:.1f} m³，升降换气量 {self.gas['aux_exchange']:.1f} m³，需风机流量 ≥ {self.gas['aux_flow_m3_min']:.2f} m³/min。",
+                f"副气囊额定容积 {self.gas['aux_volume']:.1f} m³，升降换气量 {self.gas['aux_exchange']:.1f} m³，运行超压下需风机送风 ≥ {(self.res.get('ballonet_fan') or {}).get('q_req_m3_h', 0.0):.0f} m³/h。",
             ],
         )
 
@@ -1554,7 +1554,7 @@ class PptReport:
             ("初始充盈度 / 建议充盈度", f"{n(self.gas['fill_fraction'], 3)} / {n(self.gas['fill_recommended'], 3)}"),
             ("压力高度（离地）", f"{n(self.gas['pressure_height'], 0)} m"),
             ("滞空逸出量 / 末期纯度", f"{n(self.gas['leak_volume'], 2)} m³ / {n(self.gas['purity_end'], 1)}%"),
-            ("升降换气量 / 换气流量", f"{n(self.gas['aux_exchange'], 1)} m³ / {n(self.gas['aux_flow_m3_min'], 2)} m³/min"),
+            ("升降换气量 / 平均流量", f"{n(self.gas['aux_exchange'], 1)} m³ / {n(self.gas['aux_flow_m3_min'] * 60, 0)} m³/h"),
         ]
         _styled_table(slide, Inches(8.22), y_rb, Inches(4.44), Inches(1.90), ["参数", "数值"], g_rows, [2.25, 2.19], font_pt=9.0)
 

@@ -231,7 +231,7 @@ def preview_html(ctx):
         rows += (f"<tr><td>{name}</td><td align='center'>{value}</td><td align='center'>{requirement}</td>"
                  f"<td align='center'><b><font color='{verdict_color}'>{verdict}</font></b></td></tr>")
     options = ctx["options"]
-    results = "4 计算结果与分析（外形、气体与浮力、重量平衡、风环境、气动力、系留受力、强度校核、最大允许风速"
+    results = "4 计算结果与分析（外形、气体与浮力、重量平衡、风环境、气动力、系留受力、强度校核、最大允许风速、校核矩阵、压力系统与雨雪冰、地面系统"
     results += "、风速敏感性）" if options.get("sensitivity") else "）"
     chapters = ["摘要与主要设计指标", "1 概述", "2 设计输入与设计条件", "3 计算方法与模型", results, "5 结论与建议"]
     if options.get("appendix"):
@@ -285,7 +285,7 @@ def collect_context(ui, prefix, full=True):
     ctx = {"kind": prefix, "inp": last["inp"], "res": last["res"], "geometry": last["geometry"],
            "drag": calc_controller.drag_report(prefix), "info": info, "options": options, "ui": ui_values(page),
            "input_groups": input_groups(ui, prefix) if full and options.get("appendix") else [], "images": {},
-           "sensitivity": None}
+           "sensitivity": None, "uncertainty": last.get("uncertainty")}
     if full and options.get("sensitivity"):
         try:
             ctx["sensitivity"] = wind_sweep(last["inp"], last["res"], sensitivity_speeds(last["res"]))

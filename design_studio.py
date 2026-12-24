@@ -3,22 +3,25 @@
 """
 import json
 import math
+import os
 
 from PyQt5.QtCore import QByteArray, QEvent, QObject, QPoint, QRect, QSettings, QSize, Qt, QTimer
-from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import (QApplication, QDialog, QDockWidget, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
-                             QLineEdit, QMainWindow, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
-                             QTextBrowser, QToolButton, QVBoxLayout, QWidget)
+from PyQt5.QtGui import QColor, QKeySequence, QPainter, QPen
+from PyQt5.QtWidgets import (QApplication, QComboBox, QDialog, QDockWidget, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
+                             QLineEdit, QMainWindow, QMenu, QPushButton, QScrollArea, QShortcut, QSizePolicy,
+                             QStackedWidget, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 import calc_controller
 import guidance
 import page_state
+import project_files
 import scheme_compare
 import workflow
 from aerostat_3d import Aerostat3DWidget
 from aerostat_audio import AerostatAudioEngine
 from aerostat_physics import kn_to_kg
 from check_matrix import build_matrix
+from credibility_panel import CredibilityPanel
 from diagrams import BudgetCanvas, MooringCanvas, TetherCanvas, VolumeCanvas, WindCanvas
 from i18n import tr
 from intelligent_assistant import AssistantPanel, WindSensitivityCanvas, analyze_design
@@ -436,6 +439,8 @@ class DesignStudioWidget(QWidget):
         self._trend_key = None
         self._zen_mode = False
         self._schemes = []
+        self._scheme_seq = 0
+        self.project = None   # 主程序在初始计算完成后挂上 ProjectManager
         self._mission_pages = {}
         self._step_tabs = {}
         self._step_states = {}
@@ -504,8 +509,8 @@ class DesignStudioWidget(QWidget):
         # 项目文件与方案对比常驻主栏
         grp_file, gfile_lay = _make_group(cmd_bar, "项目文件", "file")
         for text, slot in (
-            ("💾 保存", lambda: page_state.save_page(self.ui, self.active_prefix, self.main_window)),
-            ("📂 打开", lambda: page_state.open_file(self.ui, self.main_window)),
+            ("💾 保存", self.save_project),
+            ("📂 打开", self.open_project),
             ("📄 报告", lambda: self.ui.tabWidget.setCurrentWidget(self.ui.PrintPage)),
             ("➕ 加入对比", self.add_scheme),
             ("⚖ 方案对比", self.show_comparison),
@@ -516,6 +521,18 @@ class DesignStudioWidget(QWidget):
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, f=slot: f())
             gfile_lay.addWidget(b)
+            if slot == self.open_project:
+                more = QPushButton("最近", grp_file)
+                more.setProperty("class", "GhostBtn")
+                more.setFixedHeight(24)
+                more.setCursor(Qt.PointingHandCursor)
+                more.setToolTip("另存为、最近打开的文件")
+                self._file_menu = QMenu(more)
+                self._file_menu.aboutToShow.connect(self._fill_file_menu)
+                more.setMenu(self._file_menu)
+                gfile_lay.addWidget(more)
+        QShortcut(QKeySequence.Save, self, activated=self.save_project)
+        QShortcut(QKeySequence.Open, self, activated=self.open_project)
         primary_row.addWidget(grp_file)
 
         grp_render, gr_lay = _make_group(cmd_bar, "渲染模式", "render")
@@ -706,6 +723,8 @@ class DesignStudioWidget(QWidget):
         self.analytics_tabs.addTab(self.lift_2d, "浮力与重量瀑布")
         self.analytics_tabs.addTab(self.volume_2d, "氦气与副气囊")
         self.analytics_tabs.addTab(self.moor_2d, "锚泊受力")
+        self.credibility_panel = CredibilityPanel(self.analytics_tabs)
+        self.analytics_tabs.addTab(self.credibility_panel, "可信度")
         self.analytics_tabs.currentChanged.connect(lambda _i: self.refresh_from_controller(self.active_prefix))
         self.dock_analytics = _CollapsibleDock("校核与分析", self.analytics_tabs, self.dock_host)
 
@@ -813,7 +832,7 @@ class DesignStudioWidget(QWidget):
             shown = [a for a, w in widgets if w is not None and workflow.step_of(tabs, w) == index]
         else:
             shown = actions
-        self.step_guide.set_content(tabs.tabText(index), tr(guidance.STEP_HELP[key]), shown, len(actions),
+        self.step_guide.set_content(tabs.tabText(index), tr(guidance.STEP_HELP[key]), shown, actions,
                                     self._hints_collapsed)
 
     def _follow_guide(self, link):
@@ -862,14 +881,38 @@ class DesignStudioWidget(QWidget):
                     states[index] = cell.state
         self._step_states[prefix] = states
 
-    # ------------------------------------------------ 方案对比
+    # ------------------------------------------------ 项目文件与方案对比
+    def save_project(self, save_as=False):
+        path = self.project.save(self.active_prefix, save_as)
+        if path:
+            self._show_toast(f"已保存 {os.path.basename(path)}")
+
+    def open_project(self, path=None):
+        self.project.open(path)
+
+    def _fill_file_menu(self):
+        self._file_menu.clear()
+        self._file_menu.addAction("另存为…", lambda: self.save_project(True))
+        self._file_menu.addSeparator()
+        paths = project_files.recent_files()
+        for path in paths:
+            action = self._file_menu.addAction(os.path.basename(path), lambda p=path: self.open_project(p))
+            action.setToolTip(path)
+        if not paths:
+            self._file_menu.addAction("（没有最近文件）").setEnabled(False)
+        self._file_menu.setToolTipsVisible(True)
+
     def add_scheme(self):
-        number = len(self._schemes) + 1
-        kind = "气球" if self.active_prefix == "Sphere" else "飞艇"
-        scheme = scheme_compare.snapshot(self.ui, self.active_prefix, f"方案{number} · {kind}")
+        number = max(self._scheme_seq, len(self._schemes)) + 1
+        path = self.project.paths.get(self.active_prefix) if self.project else None
+        label = os.path.splitext(os.path.basename(path))[0] if path else (
+            "气球" if self.active_prefix == "Sphere" else "飞艇"
+        )
+        scheme = scheme_compare.snapshot(self.ui, self.active_prefix, f"方案{number} · {label}")
         if scheme is None:
             self._show_toast("尚无计算结果，无法加入对比")
             return
+        self._scheme_seq = number
         self._schemes.append(scheme)
         self._show_toast(f"已加入{scheme['name']}（共 {len(self._schemes)} 个方案）")
 
@@ -1200,6 +1243,11 @@ class DesignStudioWidget(QWidget):
             gb.setProperty("_title", gb.title())  # 页签已显示标题，组框标题清空后仍供报告附录使用
             gb.setTitle("")
             gb.setFlat(True)
+            for combo in gb.findChildren(QComboBox):
+                # 下拉框不按最长选项撑宽页面；展开的列表仍完整显示
+                combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                combo.setMinimumContentsLength(6)
+                combo.view().setMinimumWidth(combo.view().sizeHintForColumn(0) + 24)
             sc = QScrollArea(sub_tabs)
             sc.setWidgetResizable(True)
             sc.setFrameShape(QFrame.NoFrame)
@@ -1409,6 +1457,9 @@ class DesignStudioWidget(QWidget):
         self.quick_input_hud.set_dark(flag)
         self.quick_output_hud.set_dark(flag)
         self._apply_cmd_bar_style(flag)
+        calc_controller.set_dark(flag)
+        self.matrix_panel.detail.document().setDefaultStyleSheet("a { color: %s; }" % ("#90caf9" if flag else "#1d4ed8"))
+        self.refresh_from_controller(self.active_prefix)
 
     def refresh_from_controller(self, prefix):
         if prefix != self.active_prefix:
@@ -1426,6 +1477,7 @@ class DesignStudioWidget(QWidget):
         inp, res, geometry = state["inp"], state["res"], state["geometry"]
         matrix = build_matrix(inp, res, geometry.get("tail_panel", {}).get("tail"))
         self.matrix_panel.update_matrix(matrix, inp, res)
+        self.credibility_panel.refresh(prefix)
         self._update_step_states(prefix, matrix)
         self.refresh_navigation()
         analysis = analyze_design(prefix, inp, res, geometry)

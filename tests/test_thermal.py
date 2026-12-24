@@ -71,10 +71,11 @@ class ThermalAndFanTests(unittest.TestCase):
         self.assertAlmostEqual(low_w["ballonet_fan"]["q_req_cooling_m3_h"],
                                low_w["thermal"]["cloud_cooling_q_m3_h"], places=3)
 
-        # 极端过云骤冷流量高于下降补气需求时，风机控制需求应取较大者
-        fan = evaluate_ballonet_fan(500.0, 100.0, 500.0, 0.6, descent_speed_m_s=0.5, cloud_cooling_q_m3_h=320.0)
-        self.assertEqual(fan["q_req_m3_h"], 320.0)
-        self.assertGreater(fan["q_req_combined_m3_h"], 320.0)
+        # 边过云边回收：下降与骤冷补气相加，骤冷占去的风量不能再用于下降
+        fan = evaluate_ballonet_fan(500.0, 100.0, 500.0, 0.6, 0.5, 600.0, 1.2, cloud_cooling_q_m3_h=320.0)
+        self.assertAlmostEqual(fan["q_req_m3_h"], fan["q_req_descent_m3_h"] + 320.0)
+        self.assertAlmostEqual(fan["max_safe_descent_m_s"],
+                               0.5 * (fan["q_avail_m3_h"] - 320.0) / fan["q_req_descent_m3_h"])
 
     def test_ballonet_fan_pq_curve_and_max_safe_descent_speed(self):
         # 500 m³ 气球，工作超压 0.6 kPa，下降速度 1.0 m/s 时需补气约 200 m³/h

@@ -18,6 +18,7 @@ from docx.shared import Cm, Pt, RGBColor
 from aerostat_model import fan_failure, overall_status, status_sentence
 from aerostat_physics import KGF_PER_KN, kn_to_kg
 from aerostat_wind import WIND_MODES, beaufort_level, beaufort_text
+from check_matrix import CASES, STATE_TEXT, build_matrix, controlling_text
 
 CN_BODY, CN_HEAD, LATIN = "宋体", "黑体", "Times New Roman"
 NAVY, SLATE, WHITE = RGBColor(0x0D, 0x1F, 0x3C), RGBColor(0x1E, 0x3A, 0x5F), RGBColor(0xFF, 0xFF, 0xFF)
@@ -346,9 +347,9 @@ class Report:
         paragraph.paragraph_format.space_before = paragraph.paragraph_format.space_after = Pt(2)
         _set_run_font(paragraph.add_run(text), CN_BODY, size, bold=bold, color=color)
 
-    def kv_table(self, caption, items, widths=(5.8, 6.6, 3.6)):
+    def kv_table(self, caption, items, widths=(5.8, 6.6, 3.6), headers=("参数", "数值", "单位")):
         """参数表：items 为 (名称, 数值, 单位) 或分组标题字符串。"""
-        return self.table(caption, ["参数", "数值", "单位"], [item if isinstance(item, str) else tuple(item) for item in items],
+        return self.table(caption, list(headers), [item if isinstance(item, str) else tuple(item) for item in items],
                           list(widths), ["l", "c", "c"])
 
     def figure(self, key, caption, width_cm=15.5):
@@ -537,6 +538,9 @@ class Report:
                       "Schlichting H., Boundary Layer Theory（平板摩擦与粗糙度修正）；",
                       "Morrison F.A., Data Correlation for Drag Coefficient for Sphere, Michigan Technological University, 2013；",
                       "Khoury G.A.(ed.), Airship Technology, 2nd ed., Cambridge University Press, 2012；",
+                      "API RP 2SK, Design and Analysis of Stationkeeping Systems for Floating Structures（钢丝绳张力疲劳曲线）；",
+                      "Hedgepeth J.M., Stress Concentrations in Filamentary Structures, NASA TN D-882, 1961（断纱应力集中）；",
+                      "U.S. DOE ARM, Tethered Balloon System Instrument Handbook（飞行中缆绳偏角不超过 45° 的操作限值）；",
                       "Munk M.M., The Aerodynamic Forces on Airship Hulls, NACA Report No.184, 1924（回转体力矩）。"], numbered=True, size=11)
         self.heading(2, "1.5  单位与符号")
         self.para("力以 kgf 表示（1 kgf = 9.80665 N），括号内给出对应的 kN；质量 kg，长度 m，压强 Pa，温度 ℃，风速 m/s。"
@@ -564,6 +568,7 @@ class Report:
             "场地与气温",
             ("场地海拔", n(inp.altitude, 0), "m"), ("目标高度（离地）", n(inp.target_height, 0), "m"),
             ("场地环境温度（实测）", n(inp.field_temp_c, 1), "℃"), ("昼夜温差", n(inp.temp_diff_c, 1), "℃"),
+            ("空气相对湿度", n(inp.humidity_pct, 0), "%"),
             ("滞空天数", n(inp.stay_days, 0), "天"), "风条件"] + wind_items)
         self.heading(2, "2.2  外形与几何参数")
         self.geometry_table()
@@ -585,17 +590,25 @@ class Report:
             ("缆绳风阻系数（横流）", n(cable.drag_coeff, 2), "—"),
             ("新缆最小破断力", force_text(cable.breaking_force_kn) if cable.breaking_force_kn > 0 else "未输入", "—"),
             ("强度折减系数（接头/老化）", n(cable.strength_factor, 2), "—"),
-            ("有效强度", force_text(effective) if cable.breaking_force_kn > 0 else "—", "—")], widths=(5.8, 7.2, 3.0))
+            ("有效强度", force_text(effective) if cable.breaking_force_kn > 0 else "—", "—"),
+            ("数据出处", self.u("CableSource") or "未记录", "—")], widths=(5.8, 7.2, 3.0))
         self.heading(2, "2.6  校核准则")
         overpressure = ("自动（= k × 工作阵风动压）" if inp.overpressure_kpa is None else f"{inp.overpressure_kpa * 1000:.0f}")
         self.kv_table("校核准则与强度参数", [
             "要求值",
             ("缆绳安全系数 · 工作风", f"≥ {req.cable_sf:g}", "—"), ("缆绳/膜材/拉点安全系数 · 生存风", f"≥ {req.survival_sf:g}", "—"),
             ("膜材、拉点安全系数 · 工作风", f"≥ {req.film_sf:g}", "—"),
-            ("锚点最小离地角", f"≥ {req.min_angle_deg:g}（0 表示仅要求缆绳不拖地）", "°"),
+            ("锚点最小离地角 · 工作风",
+             f"≥ {req.min_angle_deg:g}（缆绳偏角 ≤ {90 - req.min_angle_deg:g}°）" if req.min_angle_deg > 0 else "仅要求缆绳不拖地", "°"),
+            ("允许漂移半径", f"≤ {req.max_drift_m:g}" if req.max_drift_m > 0 else "不限", "m"),
+            ("生存风最低高度", f"≥ {req.survival_min_height_m:g}" if req.survival_min_height_m > 0 else "不限", "m")]
+            + ([] if self.is_sphere else [
+                ("载荷允许俯仰角", f"±{req.max_pitch_deg:g}" if req.max_pitch_deg > 0 else "不限", "°")]) + [
+            ("生存风判定", "缆绳不拖地、浮空器不压到地面、强度满足要求", "—"),
             ("运行超压要求", f"≥ {req.overpressure_k:g} × 阵风动压", "—"),
             "膜材与拉点",
             ("膜材抗拉强度（经纬向较小者）", n(inp.film_strength_n5cm, 0) if inp.film_strength_n5cm > 0 else "未输入", "N/5cm"),
+            ("膜材数据出处", self.u("FilmSource") or "未记录", "—"),
             ("接缝效率", n(inp.seam_efficiency, 2), "—"), ("运行超压（内部恒定压强）", overpressure, "Pa"),
             ("系留拉点数量", f"{inp.pull_points}" if inp.pull_points > 0 else "未设", "个"),
             ("V 形夹角（两边之间）", n(inp.bridle_v_angle_deg, 0), "°"),
@@ -652,6 +665,9 @@ class Report:
                 return label
         return ""
 
+    def _tail_ignored(self):
+        return not self.is_sphere and "理想抵消" in str(self.ui.get(f"{self.kind}FinStructureComboBox", ""))
+
     def mass_table(self):
         total = self.res["mass_total_kg"]
         items = [(name, mass) for name, mass in self.geo["budget"] if mass > 1e-9]
@@ -663,8 +679,8 @@ class Report:
         details = []
         if film_unit:
             details.append(f"囊体膜材克重 {film_unit} kg/m²，副气囊膜材克重 {self.inp.aux_unit_weight:g} kg/m²")
-        if not self.is_sphere:
-            details.append("尾翼自重与尾翼浮力按相互抵消处理，均不计入")
+        if self._tail_ignored():
+            details.append("尾翼按“理想抵消”处理，自重与浮力均不计入")
         if details:
             self.note("说明：" + "；".join(details) + "。设备、绳组与拉点的明细见附录 A。")
 
@@ -743,7 +759,15 @@ class Report:
         self.result_tether()
         self.result_checks()
         self.result_max_wind()
-        number = 9
+        self.result_matrix()
+        self.result_safety()
+        number = 11
+        if self.res.get("ground"):
+            self.result_ground(number)
+            number += 1
+        if self.ctx.get("uncertainty") or self.u("MeasWind"):
+            self.result_credibility(number)
+            number += 1
         if self.options.get("sensitivity", True) and self.ctx.get("sensitivity"):
             self.result_sensitivity(number)
             number += 1
@@ -792,7 +816,7 @@ class Report:
             "逃逸与副气囊空气量",
             ("滞空期间氦气逸出体积", n(gas["leak_volume"], 3), "m³"), ("末期气体纯度", n(gas["purity_end"], 1), "%"),
             ("夜间副气囊最大空气量", n(gas["aux_air_cold"]), "m³"), ("目标高度副气囊空气量", n(gas["aux_air_target"]), "m³"),
-            ("升降换气量", n(gas["aux_exchange"]), "m³"), ("换气流量", n(gas["aux_flow_m3_min"]), "m³/min"),
+            ("升降换气量", n(gas["aux_exchange"]), "m³"), ("平均换气流量（参考）", n(gas["aux_flow_m3_min"] * 60, 0), "m³/h"),
             "浮力",
             ("场地单位体积浮力", n(gas.get("unit_lift_kg_m3"), 3), "kgf/m³"),
             ("场地总浮升力（地面，满容积）", n(gas["field_total_lift_kg"], 1), "kgf"),
@@ -802,9 +826,12 @@ class Report:
             ("设计取值（" + ("滞空末期" if inp.stay_days > 0 else "初期") + "）", n(gas["lift_governing_kg"], 1), "kgf")])
         self.para("氦气浮力只取决于氦气质量（质量守恒），目标高度的气压和气温只通过“超容排气”影响浮力。因此毛浮力由场地满充浮力出发，"
                   "依次扣除未充满的容积、修正充装温度、扣除高温膨胀排出的氦气，滞空时再扣除逸出与纯度衰减，逐项见下表。"
-                  "尾翼自重与尾翼浮力按相互抵消处理，均不计入。")
+                                    + ("尾翼按“理想抵消”处理，自重与浮力均不计入。" if self._tail_ignored() else ""))
         notes = {"fill": f"初始充盈度 {gas['fill_fraction']:.3f}，未充氦气的容积没有浮力",
                  "fill_temp": "充装时气温与场地环境温度之差改变充入的氦气质量",
+                 "tail": f"充氦尾翼满充容积 {inp.extra_gas_volume_m3:.1f} m³ 提供的初始浮力增量",
+                 "supercool": "夜间晴空辐射过冷使氦气体积收缩，排开空气质量减小",
+                 "humidity": f"相对湿度 {inp.humidity_pct:g}%，湿空气较轻",
                  "vent": f"目标高度白天最热时氦气体积为总容积的 {gas['fill_target_raw']:.3f} 倍（>1 时多余部分排出）",
                  "leak": f"滞空 {inp.stay_days:g} 天，逸出 {gas['leak_volume']:.3f} m³", "purity": f"纯度 {inp.purity:g}% → {gas['purity_end']:.1f}%"}
         level = gas["field_total_lift_kg"]
@@ -935,7 +962,7 @@ class Report:
             return n(value * factor, digits)
 
         rows = [
-            ("缆绳状态", "悬空" if wm["flyable"] else "拖地", "悬空" if sm["flyable"] else "拖地（仅提示）"),
+            ("缆绳状态", "悬空" if wm["flyable"] else "拖地", "悬空" if sm["flyable"] else "拖地"),
             ("浮空器高度 / m", n(w["height"], 0), n(s["height"], 0)),
             ("缆绳悬空长度 / m", col(w, "cable_length", digits=1), col(s, "cable_length", digits=1)),
             ("向下风水平漂移 / m", col(w, "drift"), col(s, "drift")),
@@ -984,7 +1011,18 @@ class Report:
                 rows.append(("锚点离地角", f"{n(mean['angle_deg'], 1)}°" if mean["flyable"] else "—", f"≥ {req.min_angle_deg:g}°",
                              "合格" if self._angle_ok() else "不合格"))
         else:
-            rows.append(("缆绳不拖地（仅提示）", "悬空" if mean["flyable"] else "拖地", "—", "合格" if mean["flyable"] else "提示"))
+            rows.append(("缆绳不拖地", "悬空" if mean["flyable"] else "拖地", "悬空", "合格" if mean["flyable"] else "不合格"))
+            if req.survival_min_height_m > 0:
+                rows.append(("浮空器最低高度", f"{case['height']:.1f} m", f"≥ {req.survival_min_height_m:g} m",
+                             "合格" if case["height"] >= req.survival_min_height_m else "不合格"))
+        reach = case.get("reach_m")
+        if req.max_drift_m > 0 and reach is not None:
+            rows.append(("下风向占用范围", f"{reach:.0f} m", f"≤ {req.max_drift_m:g} m",
+                         "合格" if reach <= req.max_drift_m else "不合格"))
+        pitch = case.get("pitch_deg")
+        if pitch is not None:
+            rows.append((f"载荷俯仰角（{case['pitch_wind']}）", f"{pitch:+.1f}°", f"±{req.max_pitch_deg:g}° 内",
+                         "合格" if abs(pitch) <= req.max_pitch_deg else "不合格"))
         rows.append(("阵风峰值缆绳拉力", force_text(case["peak_tension"]), f"有效强度 {force_text(cable.breaking_force_kn * cable.strength_factor, 0)}"
                      if cable.breaking_force_kn > 0 else "—", "—"))
         rows.append(("缆绳安全系数", n(case["cable_sf"]), f"≥ {sf_cable:g}", verdict_of(case["cable_sf"], sf_cable)))
@@ -1059,6 +1097,133 @@ class Report:
         self.para(f"满足工作风全部校核的最大允许风速：离地 10 m 处 {prefix}{mw['speed_10']:.1f} m/s（{beaufort_text(mw['speed_10'])}），"
                   f"目标高度处 {prefix}{mw['speed_target']:.1f} m/s。当前工作风离地 10 m 风速为 {self.work['wind']['speed_10']:.1f} m/s，"
                   f"风速裕度 {100 * (mw['scale'] - 1):.0f}%。" + ("" if mw["scale"] >= 1.0 else "最大允许风速低于设定工作风，工作风校核不通过。"))
+
+    def result_matrix(self):
+        self.heading(2, "4.9  校核矩阵")
+        self.para("下表按“校核项 × 工况”汇总全部校核结果。“未校核”表示缺少数据，不代表合格；“注意”不影响总结论。")
+        matrix = build_matrix(self.inp, self.res, self.geo.get("tail_panel", {}).get("tail"))
+        rows, notes = [], []
+        for _, label, by_case in matrix["rows"]:
+            row = [label]
+            for case, case_name in CASES:
+                cell = by_case[case]
+                row.append("—" if cell.state == "na" and cell.text == "—" else f"{STATE_TEXT[cell.state]}：{cell.text}")
+                if cell.state in ("fail", "warn", "unchecked"):
+                    notes += [f"{label}（{case_name}）：{text}" for text in cell.detail]
+            rows.append(tuple(row))
+        self.table("校核矩阵", ["校核项"] + [name for _, name in CASES], rows, [3.4, 4.6, 4.4, 3.6], ["l", "l", "l", "l"], size=9)
+        self.para(controlling_text(matrix) + "。", bold=True)
+        if notes:
+            self.para("需处理或留意的项目：", indent=False)
+            self.bullets(list(dict.fromkeys(notes)), size=10.5)
+
+    def result_safety(self):
+        self.heading(2, "4.10  压力系统、裂口与雨雪冰")
+        inp, valve, faults, tear, weather = (self.inp, self.res["valve"], self.res["faults"], self.res["tear"],
+                                             self.res.get("weather"))
+        rows = ["排气阀",
+                ("排气需求", f"{valve['q_req_m3_h']:.0f}", "m³/h"),
+                (f"所需单阀有效通径（{valve['count']} 个）",
+                 "—" if valve["required_diameter_m"] is None else f"{valve['required_diameter_m'] * 1000:.0f}", "mm"),
+                ("拟用单阀有效通径 / 可排风量", "未填写" if valve["ok"] is None else
+                 f"{valve['diameter_m'] * 1000:.0f} mm / {valve['q_avail_m3_h']:.0f} m³/h（{'合格' if valve['ok'] else '不足'}）", "—")]
+        if faults is not None:
+            rows += ["压力系统故障余量",
+                     ("风机停机后可下降 / 可降温", f"{faults['descent_margin_m']:.0f} m / {faults['cooling_margin_k']:.1f} K", "—"),
+                     ("排气阀卡死后可上升 / 可升温", "未输入膜材强度" if faults["climb_margin_m"] is None else
+                      f"{faults['climb_margin_m']:.0f} m / {faults['heating_margin_k']:.0f} K", "—")]
+        rows += ["膜材裂口容限",
+                 ("临界裂口长度", "未输入膜材强度" if tear is None else f"{tear['critical_mm']:.0f}", "mm"),
+                 ("要求容许的裂口长度", f"{inp.slit_limit_mm:g}", "mm")]
+        self.kv_table("压力系统与裂口容限", rows)
+        self.para("故障余量按囊体容积和气体质量不变估算；裂口容限采用 Hedgepeth 断纱应力集中模型，未计纱线滑移，偏保守，"
+                  "未采用撕裂强度数据，定型前应以带切口的双轴试验验证。")
+        for text in (faults or {}).get("warnings", []):
+            self.para("注意：" + text, indent=False, size=11, color=ORANGE)
+        if weather is None:
+            return
+        if weather["ground"] is None:
+            self.para("雨雪冰：" + ("未选择使用范围，本报告结论只适用于干燥天气。" if weather["mode"] == "unset"
+                                else "设计规定不在雨雪天气使用。"))
+            return
+        ground = weather["ground"]
+        items = [("停放", ground["kind"], f"{ground['mass_kg']:.0f}", f"允许积雪 {ground['allowed_snow_cm']:.1f} cm")]
+        items += [("升空", row["kind"], f"{row['mass_kg']:.0f}",
+                   f"悬链角 {row['angle_deg']:.1f}°，缆绳安全系数 {n(row['cable_sf'])}" if row["flyable"] else "缆绳拖地")
+                  for row in weather["aloft"]]
+        self.table("雨雪冰增重", ["状态", "类型", "增重 kg", "结果"], items, [2.6, 2.6, 2.8, 8.0], ["c", "c", "c", "l"])
+        for text in weather["failures"]:
+            self.para("不合格：" + text, indent=False, size=11, color=RED)
+        for text in weather["warnings"]:
+            self.para("注意：" + text, indent=False, size=11, color=ORANGE)
+
+    def result_ground(self, number):
+        self.heading(2, f"4.{number}  地面系统与阵风响应")
+        data, params = self.res["ground"], self.res["ground"]["params"]
+        anchor, winch, power, wind, moor = (data["anchor"], data["winch"], data["power"], data["availability"],
+                                            data["mooring_anchor"])
+
+        def chosen(value, unit):
+            return "未填写" if not value else f"{value:g} {unit}"
+
+        rows = ["系留点地锚",
+                ("所需配重（控制工况）", f"{anchor['deadweight_kg']:.0f} kg（{anchor['governing']}）", chosen(params.chosen_deadweight_kg, "kg")),
+                ("螺旋地锚根数", str(anchor["screw_anchor_count"] or "未填单根承载力"), "—")]
+        if moor is not None:
+            rows.append(("锚泊地锚", f"{moor['count']} 处 × {moor['deadweight_kg']:.0f} kg", "—"))
+        rows += ["绞车", ("额定拉力", f"{winch['rated_pull_kgf']:.0f} kgf", chosen(params.chosen_winch_pull_kgf, "kgf")),
+                 ("制动保持力", f"{winch['brake_kgf']:.0f} kgf", "—"), ("收缆电机功率", f"{winch['power_kw']:.2f} kW", "—"),
+                 ("卷筒直径 / 容绳量", f"{winch['drum_diameter_mm']:.0f} mm / {winch['rope_length_m']:.0f} m", "—")]
+        if power is not None:
+            rows += ["系留供电缆",
+                     ("导体截面", "无可行截面" if power["section_mm2"] is None else f"{power['section_mm2']:g} mm²", "—"),
+                     ("压降", "—" if power["drop_pct"] is None else f"{power['drop_pct']:.1f}%", f"≤ {params.max_drop_pct:g}%")]
+        self.kv_table("地面系统所需值", rows, widths=(5.4, 6.6, 4.0), headers=("项目", "所需值", "拟用值 / 限值"))
+        self.para(f"取值假设：摩擦系数 {params.friction:g}，抗滑 / 抗拔安全系数 {params.sliding_sf:g} / {params.uplift_sf:g}，绞车拉力 / 制动系数 "
+                  f"{params.winch_sf:g} / {params.brake_sf:g}，传动效率 {params.winch_efficiency:g}。未校核基础抗倾覆与地基承载。")
+        for text in data["failures"]:
+            self.para("不合格：" + text, indent=False, size=11, color=RED)
+        for text in data["pending"]:
+            self.para("待确认：" + text, indent=False, size=11, color=ORANGE)
+        gust = [(name, f"{r['period_s']:.1f}", f"{r['damping_ratio']:.2f}", f"{r['factor']:.2f}", f"{r['max_angle_deg']:.0f}")
+                for key, name in (("work", "工作风"), ("survival", "生存风"))
+                for r in [(self.res.get("dynamics") or {}).get(key)] if r]
+        if gust:
+            self.table("阵风动态响应", ["工况", "摆动周期 s", "阻尼比", "拉力放大倍数", "最大偏角 °"], gust,
+                       [3.2, 3.2, 3.2, 3.2, 3.2], ["c"] * 5)
+            self.para("放大倍数为动态最大拉力与同一峰值风速下准静态拉力之比，取刚性缆单摆与弹性缆质点两种模型的较大者，属筛查指标。")
+        fatigue = self.res.get("fatigue")
+        if fatigue is not None:
+            years = fatigue["life_years"]
+            self.para(f"主缆张力疲劳计算寿命{'大于 100' if years > 100 else f' {years:.1f}'} 年（要求不小于 {fatigue['required_years']:g} 年），"
+                      "采用 API RP 2SK 六股钢丝绳曲线；不含卷筒与导向轮处的弯曲疲劳，纤维缆的更换周期应以厂家弯曲疲劳数据为准。")
+        modes = (self.geo.get("tail_panel", {}).get("tail") or {}).get("lateral")
+        if modes:
+            self.para(f"横摆—偏航线性化动稳定：{'稳定' if modes['stable'] else '不稳定'}，最小阻尼比 {modes['damping_ratio']:.2f}"
+                      + ("。" if modes["period_s"] is None else f"，周期 {modes['period_s']:.1f} s。"))
+        if wind is not None:
+            self.para(f"按年平均风速 {params.mean_wind_10:g} m/s、威布尔形状参数 {params.weibull_k:g} 估算，平均风速不超过 "
+                      f"{wind['limit_v10']:.1f} m/s 的时间折合每年 {wind['days']:.0f} 天。该估算不含雷电、降水与维护停机。")
+
+    def result_credibility(self, number):
+        self.heading(2, f"4.{number}  结果可信度")
+        result = self.ctx.get("uncertainty")
+        if result:
+            self.para(f"假定各输入在下列误差范围内独立变化（对称三角分布，{result['samples']} 次抽样），关键结果的 90% 区间如下。"
+                      "该分析只反映所列输入误差，不包括模型未考虑的因素。")
+            self.table("关键结果的误差范围", ["结果", "设计值", "5% 分位", "95% 分位"],
+                       [(r["label"], *(f"{r[key]:.{r['digits']}f}" for key in ("nominal", "p5", "p95")))
+                        for r in result["outputs"]], [6.4, 3.2, 3.2, 3.2])
+            self.table("输入误差的影响", ["输入", "误差范围", "工作风峰值拉力变化", "生存风缆绳安全系数变化"],
+                       [(e["label"], f"±{e['range']:g}%",
+                         *("—" if key not in e["changes"] else "{:+.1f}% / {:+.1f}%".format(*e["changes"][key])
+                           for key in ("work_peak", "surv_cable_sf"))) for e in result["effects"]],
+                       [4.0, 2.8, 4.4, 4.8])
+            self.para(f"在上述误差范围内，工作风校核不通过的比例为 {result['work_fail']:.0%}，生存风为 {result['survival_fail']:.0%}"
+                      "（只统计已输入强度的项目）。", bold=True)
+        if self.u("MeasWind"):
+            self.para(f"实测对比：10 m 平均风速 {self.u('MeasWind')} m/s、锚点拉力 {self.u('MeasTension', '—')} kgf、离地角 "
+                      f"{self.u('MeasAngle', '—')}°。{self.u('MeasResult')}。")
 
     def result_sensitivity(self, number):
         rows = self.ctx["sensitivity"]
@@ -1166,7 +1331,8 @@ class Report:
                       "风压取夜间最低气温（空气密度最大）。能否升空按最小升力（滞空末期、含夜间过冷）判定；缆绳、绳组与拉点拉力取最小升力与"
                       "最大升力（放飞初期、日照过热、无逸出）两端的较大值。",
                       "球体风阻系数不计阻力危机降阻；飞艇艇身按全湍流计算，不计层流段减阻。附件、欠压变形增量为工程假设值，风洞或试验数据始终优先。",
-                      "缆绳按准静态分段平衡求解，不计缆绳振动、涡激与浮空器的动态响应；阵风按峰值动压（阵风系数 × 平均动压）等效。",
+                      "缆绳按准静态分段平衡求解；阵风按峰值动压（阵风系数 × 平均动压）等效。涡激振动只以阻力放大系数近似，"
+                      "浮空器摆动、缆绳弹性与横摆—偏航耦合只以简化模型筛查，不含缆绳分布质量动态、滚转、俯仰动态和圆球涡激横摆引起的阻力增大。",
                       "膜应力采用薄膜理论，不计接缝、拉点处的应力集中，由接缝效率与载荷不均系数近似；氦气只考虑逸出与排出，不考虑补气。",
                       "生存风工况假定缆长不变，浮空器被风压低至缆长刚好够到的高度。",
                       "所有结果均为设计计算值，不能替代系留系统的试验验证、检验与相关法规要求。"], size=11)

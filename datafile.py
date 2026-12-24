@@ -5,6 +5,7 @@
 """
 import datetime
 import json
+import os
 
 FORMAT = "AerostatDesignData"
 VERSION = 1
@@ -58,12 +59,37 @@ def loads(text):
     for section in ("state", "report_info", "summary"):
         if not isinstance(payload.get(section, {}), dict):
             raise DataFileError(f"数据文件的 {section} 节格式不合法")
+    payload["schemes"] = _valid_schemes(payload.get("schemes", []))
     return payload
 
 
+def _valid_schemes(schemes):
+    """对比方案（可选节）；JSON 没有元组，指标还原为 (名称, 数值) 对。"""
+    if not isinstance(schemes, list):
+        raise DataFileError("数据文件的对比方案格式不合法")
+    result = []
+    for scheme in schemes:
+        try:
+            result.append({"name": str(scheme["name"]), "prefix": scheme["prefix"], "payload": dict(scheme["payload"]),
+                           "metrics": [(str(label), str(value)) for label, value in scheme["metrics"]]})
+        except (TypeError, KeyError, ValueError) as error:
+            raise DataFileError("数据文件的对比方案格式不合法") from error
+        if result[-1]["prefix"] not in KINDS:
+            raise DataFileError("数据文件的对比方案格式不合法")
+    return result
+
+
 def write_file(path, payload):
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(dumps(payload))
+    """先写临时文件再替换，写入中断时不会损坏原文件。"""
+    temporary = f"{path}.tmp"
+    try:
+        with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(dumps(payload))
+        os.replace(temporary, path)
+    except OSError:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        raise
 
 
 def read_file(path):

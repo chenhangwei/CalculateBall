@@ -224,7 +224,7 @@ def match_lightest_cable_and_film(
 def _verdict_kind(res) -> str:
     if res["gas"]["alarms"]:
         return "fail"
-    if not res["work"]["ok"]:
+    if not res["work"]["ok"] or (res.get("weather") or {}).get("failures"):
         return "fail"
     if not res["survival"]["ok"]:
         return "survival"
@@ -239,6 +239,7 @@ def _candidate_record(kind, size, dl_ratio, inp, res, cable, film):
     surv = res["survival"]
     mw = res.get("max_wind") or {}
     mean = work["mean"]
+    weather_failures = list((res.get("weather") or {}).get("failures", []))
     return {
         "kind": kind,
         "size": float(size),
@@ -259,9 +260,10 @@ def _candidate_record(kind, size, dl_ratio, inp, res, cable, film):
         "max_wind_10": float(mw.get("speed_10", 0.0)) if mw.get("scale", 0.0) > 0 else 0.0,
         "wind_scale": float(mw.get("scale", 0.0)),
         "verdict": _verdict_kind(res),
-        "work_ok": bool(work["ok"] and not res["gas"]["alarms"]),
+        "work_ok": bool(work["ok"] and not res["gas"]["alarms"] and not weather_failures),
         "surv_ok": bool(surv["ok"] and not res["gas"]["alarms"]),
-        "failures": list(res["gas"]["alarms"]) + list(work["failures"]) + list(surv["failures"]),
+        "failures": list(res["gas"]["alarms"]) + list(work["failures"]) + list(surv["failures"])
+        + weather_failures,
         "cable": cable,
         "film": film,
         "inp": inp,

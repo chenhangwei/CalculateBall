@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from test_model import sphere_inputs  # noqa: E402
-from aerostat_model import CableSpec, MooringSpec, RopeStage, analyze, overall_status  # noqa: E402
+from aerostat_model import CableSpec, MooringSpec, Requirements, RopeStage, analyze, overall_status  # noqa: E402
 from aerostat_physics import KGF_PER_KN  # noqa: E402
 import aerostat_wind as aw  # noqa: E402
 import check_matrix  # noqa: E402
@@ -20,6 +20,26 @@ def states(matrix):
 
 
 class CheckMatrixTests(unittest.TestCase):
+    def test_only_a_large_blow_down_is_flagged(self):
+        def lift_cell(survival_speed):
+            wind = aw.WindProfile(aw.MODE_REF10, sphere_inputs().terrain, 100.0, speed=survival_speed)
+            inp = sphere_inputs(cable=STRONG, survival_wind=wind)
+            res = analyze(inp)
+            matrix = check_matrix.build_matrix(inp, res)
+            cell = {key: by_case for key, _, by_case in matrix["rows"]}["lift"]["survival"]
+            return res, cell, guidance.how_to_fix("lift", "survival", cell, inp, res, {})
+
+        res, cell, steps = lift_cell(9.0)
+        self.assertTrue(res["survival"]["blown_down"])
+        self.assertGreater(res["survival"]["height"], 90.0)
+        self.assertEqual((cell.state, steps), ("ok", []))
+        self.assertIn("降到", " ".join(cell.detail))
+
+        res, cell, steps = lift_cell(20.0)
+        self.assertLess(res["survival"]["height"], 90.0)
+        self.assertEqual(cell.state, "warn")
+        self.assertIn("可以接受则不用改设计", steps[0])
+
     def test_fan_that_cannot_overcome_hull_pressure_fails_the_design(self):
         inp = sphere_inputs(climb_speed=0.5)
         inp.fan_q_max_m3_h, inp.fan_p_max_kpa = 5000.0, 0.01
@@ -54,6 +74,18 @@ class CheckMatrixTests(unittest.TestCase):
         label, case, cell = matrix["controlling"]
         self.assertEqual(label, "膜材强度")
         self.assertLess(cell.margin, 0.0)
+
+    def test_excursion_failures_show_in_their_own_rows_with_advice(self):
+        inp = sphere_inputs(cable=STRONG,
+                            requirements=Requirements(min_angle_deg=89.0, max_drift_m=1.0, survival_min_height_m=200.0))
+        res = analyze(inp)
+        matrix = check_matrix.build_matrix(inp, res)
+        cells = states(matrix)
+        for key in (("lift", "work"), ("lift", "survival"), ("drift", "work"), ("drift", "survival")):
+            self.assertEqual(cells[key], "fail", key)
+        self.assertNotIn(("other", "work"), cells)
+        rows = {a["row"] for a in guidance.next_actions(matrix, inp, res) if a["steps"]}
+        self.assertLessEqual({"lift", "drift"}, rows)
 
     def test_every_status_message_lands_in_a_cell(self):
         inp = sphere_inputs(pending_notes=["目标高度超过 50 m 须加装快速放气装置"])

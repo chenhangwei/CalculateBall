@@ -2058,8 +2058,9 @@ class TailCanvas(Canvas):
         ]
         if tm and not tm["ideal_offset"]:
             nose_txt = f" · 头锥抵消{tm['nose_moment_kgm']:.0f}kg·m" if tm.get("nose_mass", 0) > 0 else ""
+            baffle_txt = f"(含拉筋{tm['baffle_mass']:.1f}kg)" if tm.get("baffle_mass", 0) > 1e-6 else ""
             summary_lines.append(
-                (f"{tm['structure_mode']}：结构{tm['included_mass']:.1f}kg · 氦浮{tm['helium_lift_kg']:.1f}kgf{nose_txt}", t["fg"], False)
+                (f"{tm['structure_mode']}：结构{tm['included_mass']:.1f}kg{baffle_txt} · 氦浮{tm['helium_lift_kg']:.1f}kgf{nose_txt}", t["fg"], False)
             )
             if tm["trim_mode"] == "设备前移配平（不加死重）":
                 shift_s = f"建议设备置浮心前{tm['payload_shift_m']:.2f}m({tm['payload_pos_ratio']:.2f}L)" if tm["payload_shift_m"] > 0.05 else "头锥已够配平"

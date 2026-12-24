@@ -16,7 +16,7 @@ a = Analysis(
     hiddenimports=[
         'report_docx', 'report_pptx', 'dxf_export', 'aerostat_sizing', 'sizing_dialog',
         'aerostat_3d', 'aerostat_audio', 'aerostat_cutting', 'aerostat_thermal', 'design_studio', 'i18n', 'intelligent_assistant',
-        'gust_dynamics', 'ground_system', 'material_db',
+        'advanced_dynamics', 'gust_dynamics', 'ground_system', 'material_db', 'hull_safety', 'weather_loads', 'project_files', 'credibility', 'credibility_panel',
         'PIL.GifImagePlugin', 'xlsxwriter', 'check_matrix', 'guidance', 'matrix_panel', 'scheme_compare', 'table_tools', 'workflow',
     ],
     hookspath=[],

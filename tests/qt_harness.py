@@ -13,6 +13,7 @@ import tempfile
 if not (len(sys.argv) > 1 and sys.argv[1] in ("shots", "dragshots", "diagrams", "report")):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("CALCULATEAPP_DATA_DIR", tempfile.mkdtemp())   # 自动保存不写入用户目录
 sys.path.insert(0, ROOT)
 
 from PyQt5 import QtWidgets  # noqa: E402

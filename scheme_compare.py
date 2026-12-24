@@ -77,7 +77,8 @@ class CompareDialog(QDialog):
         root.addWidget(self.table)
         buttons = QHBoxLayout()
         root.addLayout(buttons)
-        for text, slot in (("载入所选方案", self._load), ("删除所选方案", self._remove), ("导出 CSV…", self._export)):
+        for text, slot in (("载入所选方案", self._load), ("删除所选方案", self._remove),
+                           ("清空全部", self._clear), ("导出 CSV…", self._export)):
             button = QPushButton(text, self)
             button.clicked.connect(slot)
             buttons.addWidget(button)
@@ -125,6 +126,16 @@ class CompareDialog(QDialog):
         column = self._current()
         if column is not None:
             del self.schemes[column]
+            self._fill()
+
+    def _clear(self):
+        if not self.schemes:
+            return
+        answer = QMessageBox.question(
+            self, "清空对比方案", f"确定要清空全部 {len(self.schemes)} 个对比方案吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            self.schemes.clear()
             self._fill()
 
     def _export(self):

@@ -785,6 +785,18 @@ QCheckBox {
 QRadioButton {
     color: #eceff1;
 }
+QListWidget, QTextBrowser, QTextEdit {
+    background-color: #1e1e1e;
+    color: #cfd8dc;
+    border: 1px solid #3a3a3a;
+}
+QDoubleSpinBox, QSpinBox {
+    background-color: #2d2d2d;
+    color: #eceff1;
+    border: 1px solid #424242;
+    border-radius: 4px;
+    min-height: 24px;
+}
 """
 
 def get_theme_style():
@@ -2678,8 +2690,8 @@ if __name__ == "__main__":
     report_export.setup_report_page(ui)
     page_state.hooks.update(get_info=lambda: report_export.get_info(ui), set_info=lambda info: report_export.set_info(ui, info))
     for _prefix in ("Sphere", "AirShip"):
-        getattr(ui, f"{_prefix}SaveDataButton").clicked.connect(lambda _=False, p=_prefix: page_state.save_page(ui, p, MainWindow))
-        getattr(ui, f"{_prefix}OpenDataButton").clicked.connect(lambda _=False: page_state.open_file(ui, MainWindow))
+        getattr(ui, f"{_prefix}SaveDataButton").clicked.connect(lambda _=False, p=_prefix: studio.project.save(p))
+        getattr(ui, f"{_prefix}OpenDataButton").clicked.connect(lambda _=False: studio.project.open())
     if hasattr(ui, "AirShipWindSelectButton"):
         ui.AirShipWindSelectButton.hide()
     if hasattr(ui, "AirShipCableSelectButton"):
@@ -3189,6 +3201,9 @@ if __name__ == "__main__":
         set_language("en")
     else:
         studio.refresh_from_controller(studio.active_prefix)
+    from project_files import ProjectManager
+    studio.project = ProjectManager(ui, MainWindow, studio._schemes)
     MainWindow.show()
+    QTimer.singleShot(0, studio.project.offer_recovery)
     sys.exit(app.exec_())
 #endregion

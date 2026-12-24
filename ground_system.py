@@ -35,6 +35,7 @@ class GroundInputs:
     section_mm2: float = None        # 单芯导体截面，None = 自动选
     mean_wind_10: float = None       # 场地年平均风速（离地 10 m）
     weibull_k: float = 2.0
+    service_years: float = 3.0       # 主缆设计使用年限，用于疲劳校核
 
 
 def deadweight_required_kg(horizontal_kn, vertical_kn, friction, sliding_sf, uplift_sf):
