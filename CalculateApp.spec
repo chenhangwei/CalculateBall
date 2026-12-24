@@ -19,7 +19,7 @@ a = Analysis(
         'advanced_dynamics', 'gust_dynamics', 'ground_system', 'material_db', 'hull_safety', 'weather_loads', 'project_files', 'credibility', 'credibility_panel',
         'PIL.GifImagePlugin', 'xlsxwriter', 'check_matrix', 'guidance', 'matrix_panel', 'scheme_compare', 'table_tools', 'workflow',
     ],
-    hookspath=[],
+    hookspath=['hooks'],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
